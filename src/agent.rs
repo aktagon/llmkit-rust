@@ -1,16 +1,40 @@
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
 use serde_json::{Map, Value};
 
+use crate::agent_stream::{AgentEvent, AgentStream, EventSink};
 use crate::error::Error;
 use crate::middleware::{fire_post, fire_pre, set_event_error, Event, MiddlewareOp};
 use crate::options::SendOptions;
 use crate::providers::generated::providers::{provider_config, ProviderSpec};
 use crate::providers::generated::request::{auth_scheme, AuthScheme};
+use crate::providers::generated::stream::wire_shape_turn_rebuild;
 use crate::request::{
     encode_chat, prepare_request, request_path, send_headers, send_url, ChatRequest,
 };
 use crate::response::{accumulate_usage, decode_response_raw, parse_api_error};
 use crate::structs::{Message, Part, ToolResult};
 use crate::{Provider, Request, Response, Tool, Usage};
+
+/// The agent's conversation. A stream shares it with the agent that started
+/// it, so the stream's turns reach the agent's history when it completes.
+#[derive(Default)]
+struct Conversation {
+    /// The conversation as public Messages (ADR-100): an assistant turn the
+    /// loop received keeps the provider's own bytes in provider_turn (ADR-085)
+    /// and is replayed verbatim on every later request in the run.
+    history: Vec<Message>,
+    /// The turns of the last call, when it failed or was stopped; empty
+    /// after a call that succeeded (HANDOFF-105 F5, owner decision 2).
+    unsaved: Vec<Message>,
+}
+
+fn lock(conversation: &Mutex<Conversation>) -> MutexGuard<'_, Conversation> {
+    // A panic in a tool cannot leave the conversation half-written: every
+    // write under the lock is one assignment.
+    conversation.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 /// One call of the loop: what every turn sends, and what the call made.
 struct Run {
@@ -26,8 +50,32 @@ struct Run {
     /// so an all-None seed would absorb every turn back to nothing
     /// (ADR-081 AVAIL-005).
     total_usage: Option<Usage>,
+    conversation: Arc<Mutex<Conversation>>,
+    saved: bool,
 }
 
+impl Run {
+    /// The call succeeded: its turns join the history.
+    fn save(mut self) {
+        let mut history = std::mem::take(&mut self.request.messages);
+        history.append(&mut self.turns);
+        lock(&self.conversation).history = history;
+        self.saved = true;
+    }
+}
+
+impl Drop for Run {
+    /// A call that failed, or whose future was dropped, keeps its turns for
+    /// `unsaved_turns` and leaves the history as it was (HANDOFF-105 F5).
+    fn drop(&mut self) {
+        if !self.saved {
+            lock(&self.conversation).unsaved = std::mem::take(&mut self.turns);
+        }
+    }
+}
+
+/// The agent loop. Cloning it shares the conversation.
+#[derive(Clone)]
 pub struct Agent {
     provider: Provider,
     /// The Request every turn sends, without its messages: the model, system,
@@ -38,13 +86,7 @@ pub struct Agent {
     /// only their definitions (RQC-018).
     tools: Vec<Tool>,
     options: SendOptions,
-    /// The conversation as public Messages (ADR-100): an assistant turn the
-    /// loop received keeps the provider's own bytes in provider_turn (ADR-085)
-    /// and is replayed verbatim on every later request in the run.
-    history: Vec<Message>,
-    /// The turns of the last call, when it failed; empty after a call that
-    /// succeeded (HANDOFF-105 F5, owner decision 2).
-    unsaved: Vec<Message>,
+    conversation: Arc<Mutex<Conversation>>,
     max_tool_iterations: usize,
 }
 
@@ -60,8 +102,7 @@ impl Agent {
             request,
             tools,
             options,
-            history: Vec::new(),
-            unsaved: Vec::new(),
+            conversation: Arc::default(),
             max_tool_iterations: 10,
         }
     }
@@ -71,13 +112,13 @@ impl Agent {
     /// The provider_turn of each turn crosses too (ADR-085), so save_history
     /// serializes the turn the next request would replay.
     pub fn public_messages(&self) -> Vec<Message> {
-        self.history.clone()
+        lock(&self.conversation).history.clone()
     }
 
     /// unsaved_turns returns a copy of the turns of the last failed call, for
     /// the typed builder's `bot.unsaved_turns()` reader.
     pub fn unsaved_turns(&self) -> Vec<Message> {
-        self.unsaved.clone()
+        lock(&self.conversation).unsaved.clone()
     }
 
     pub fn set_max_tool_iterations(&mut self, iterations: usize) {
@@ -89,7 +130,7 @@ impl Agent {
     /// into the loop, which is what makes cross-process resume (ADR-023)
     /// replay rather than reconstruct.
     pub fn seed_history(&mut self, messages: Vec<Message>) {
-        self.history = messages;
+        lock(&self.conversation).history = messages;
     }
 
     /// The request is prepared (validated, model resolved) with the user turn
@@ -105,27 +146,44 @@ impl Agent {
     /// call returns the error that stopped it, and keeps the turns it made,
     /// tool results included, for `unsaved_turns` (owner decision 2, F5).
     pub async fn chat(&mut self, message: impl Into<String>) -> Result<Response, Error> {
-        self.unsaved.clear();
+        self.call(message.into(), None).await
+    }
+
+    /// The same call as [`Agent::chat`] with each turn's request streamed
+    /// (ADR-111 AGS-001). The stream owns a clone of the agent; its turns
+    /// join this agent's history when it completes.
+    pub(crate) fn stream(&self, message: String) -> AgentStream {
+        let agent = self.clone();
+        AgentStream::new(move |sink| async move { agent.call(message, Some(sink.as_ref())).await })
+    }
+
+    /// One Prompt or Stream call: `sink` receives the stream's events, and
+    /// is `None` for Prompt.
+    async fn call(&self, message: String, sink: Option<&EventSink>) -> Result<Response, Error> {
+        lock(&self.conversation).unsaved.clear();
         let mut run = self.begin(message)?;
-        match self.run_loop(&mut run).await {
-            Ok(response) => {
-                self.history = run.request.messages;
-                self.history.append(&mut run.turns);
-                Ok(response)
-            }
-            Err(err) => {
-                self.unsaved = run.turns;
-                Err(err)
-            }
+        if sink.is_some() && wire_shape_turn_rebuild(run.config.chat_wire_shape).is_none() {
+            run.turns.clear();
+            return Err(Error::Validation {
+                field: "provider".into(),
+                message: format!(
+                    "Agent.stream does not support the {} wire shape",
+                    run.config.chat_wire_shape
+                ),
+            });
         }
+        let response = self.run_loop(&mut run, sink).await?;
+        run.save();
+        Ok(response)
     }
 
     /// Prepares one call: the history plus the user turn, validated and with
     /// the model resolved. Nothing is sent.
-    fn begin(&self, message: impl Into<String>) -> Result<Run, Error> {
+    fn begin(&self, message: String) -> Result<Run, Error> {
         crate::request::validate_provider(&self.provider)?;
         let config = provider_config(self.provider.name);
-        let mut messages = self.history.clone();
+        let mut messages = self.public_messages();
+        let history_len = messages.len();
         // A user turn is llmkit's own, never a provider's.
         messages.push(Message::new("user", message));
         let mut request = prepare_request(
@@ -136,20 +194,22 @@ impl Agent {
                 ..self.request.clone()
             },
         )?;
-        let turns = request.messages.split_off(self.history.len());
+        let turns = request.messages.split_off(history_len);
         Ok(Run {
             config,
             request,
             turns,
             total_usage: None,
+            conversation: self.conversation.clone(),
+            saved: false,
         })
     }
 
     /// The agent loop: steps until a turn asks for no tool, or the iteration
     /// limit is reached.
-    async fn run_loop(&self, run: &mut Run) -> Result<Response, Error> {
+    async fn run_loop(&self, run: &mut Run, sink: Option<&EventSink>) -> Result<Response, Error> {
         for _ in 0..self.max_tool_iterations {
-            if let Some(response) = self.step(run).await? {
+            if let Some(response) = self.step(run, sink).await? {
                 return Ok(response);
             }
         }
@@ -163,7 +223,15 @@ impl Agent {
     /// round trip, then the tool runs that turn asks for. Returns the final
     /// Response when the turn asks for no tool, and `None` when the loop goes
     /// on. Errors are returned, never kept.
-    async fn step(&self, run: &mut Run) -> Result<Option<Response>, Error> {
+    ///
+    /// With a `sink` the request is streamed, and the step emits each text
+    /// delta as it arrives, each tool call before it runs, each tool result
+    /// after it, and the turn's usage last.
+    async fn step(
+        &self,
+        run: &mut Run,
+        sink: Option<&EventSink>,
+    ) -> Result<Option<Response>, Error> {
         let config = run.config;
         // The middleware fires around every LLM call (`MiddlewareOp::LlmRequest`)
         // and every tool invocation (`MiddlewareOp::ToolCall`).
@@ -185,11 +253,10 @@ impl Agent {
         };
         let ChatRequest {
             request: turn_request,
-            mut body,
+            body,
             headers: content,
         } = encode_chat(&self.provider, config, &turn_request)?;
         let model = turn_request.model.clone();
-        let url = send_url(&self.provider, config, &request_path(config, &model));
         let headers = send_headers(&self.provider, config, &content);
 
         // Fire LlmRequest middleware around each turn of the agent loop.
@@ -203,73 +270,10 @@ impl Agent {
         let llm_start = crate::clock::Instant::now();
         fire_pre(&middleware, &llm_event)?;
 
-        let llm_outcome: Result<Response, Error> = (async {
-            // Caching is a shared request-construction step (ADR-026):
-            // applied on every send path by construction, like the Text
-            // path. Before this, a .caching() agent silently paid full
-            // input price every turn (BUG-004). apply_caching no-ops when
-            // caching is off. It runs inside the outcome, so a caching
-            // error reaches the post hook.
-            crate::caching::apply_caching(&mut body, &self.provider, &model, &self.options, config)
-                .await?;
-            let (status, response_body) =
-                if matches!(auth_scheme(self.provider.name), AuthScheme::SigV4) {
-                    // ADR-052: caller custom headers ride alongside the
-                    // signed Bedrock request (added post-signing).
-                    let caller_headers: Vec<(String, String)> = self
-                        .provider
-                        .headers
-                        .iter()
-                        .map(|(k, v)| (k.clone(), v.clone()))
-                        .collect();
-                    let region =
-                        std::env::var(config.region_env_var).map_err(|_| Error::Validation {
-                            field: "provider".into(),
-                            message: format!("missing env var {}", config.region_env_var),
-                        })?;
-                    let secret_key = std::env::var(config.secret_key_env_var).map_err(|_| {
-                        Error::Validation {
-                            field: "provider".into(),
-                            message: format!("missing env var {}", config.secret_key_env_var),
-                        }
-                    })?;
-                    let session_token = if config.session_token_env_var.is_empty() {
-                        String::new()
-                    } else {
-                        std::env::var(config.session_token_env_var).unwrap_or_default()
-                    };
-                    crate::http::post_json_sigv4(
-                        &url,
-                        self.provider.timeout,
-                        body,
-                        &crate::http::SigV4Credentials {
-                            access_key: &self.provider.api_key,
-                            secret_key: &secret_key,
-                            session_token: &session_token,
-                            region: &region,
-                            service: config.service_name,
-                        },
-                        &caller_headers,
-                    )
-                    .await?
-                } else {
-                    crate::http::post_json(&url, self.provider.timeout, body, &headers).await?
-                };
-            if !status.is_success() {
-                return Err(parse_api_error(
-                    &self.provider,
-                    status.as_u16(),
-                    &response_body,
-                ));
-            }
-            decode_response_raw(
-                self.provider.name,
-                config.chat_wire_shape,
-                &response_body,
-                self.options.raw,
-            )
-        })
-        .await;
+        let llm_outcome: Result<Response, Error> = match sink {
+            None => self.post_turn(config, &model, body, &headers).await,
+            Some(sink) => self.stream_turn(config, &model, body, &headers, sink).await,
+        };
 
         let mut llm_post = llm_event.clone();
         llm_post.duration = Some(llm_start.elapsed());
@@ -300,6 +304,7 @@ impl Agent {
         });
         let calls = parsed_response.tool_calls();
         if calls.is_empty() {
+            emit(sink, AgentEvent::TurnEnd(parsed_response.usage)).await;
             // The terminal Response is the decoder's, with the loop's
             // usage total (ADR-076 SYM-004: one reader).
             return Ok(Some(Response {
@@ -309,6 +314,7 @@ impl Agent {
         }
 
         for call in calls {
+            emit(sink, AgentEvent::ToolCall(call.clone())).await;
             // Fire ToolCall middleware around each tool invocation.
             // ToolCall.input is the argument JSON text (HANDOFF-105 F6).
             // Tool authors' run() callback takes a Map, so parse the text
@@ -345,21 +351,137 @@ impl Agent {
             tool_post.duration = Some(tool_start.elapsed());
             fire_post(&middleware, &tool_post);
 
+            let result = ToolResult {
+                tool_use_id: call.id,
+                content,
+            };
             // One tool turn per result (ADR-100 MSG-009).
             run.turns.push(Message {
                 role: "tool".into(),
-                parts: vec![Part::ToolResult(ToolResult {
-                    tool_use_id: call.id,
-                    content,
-                })],
+                parts: vec![Part::ToolResult(result.clone())],
                 provider_turn: None,
             });
+            emit(sink, AgentEvent::ToolResult(result)).await;
         }
+        emit(sink, AgentEvent::TurnEnd(parsed_response.usage)).await;
         Ok(None)
+    }
+
+    /// Prompt's round trip: one POST, one JSON reply.
+    async fn post_turn(
+        &self,
+        config: &'static ProviderSpec,
+        model: &str,
+        mut body: Value,
+        headers: &[(String, String)],
+    ) -> Result<Response, Error> {
+        // Caching is a shared request-construction step (ADR-026): applied
+        // on every send path by construction, like the Text path. Before
+        // this, a .caching() agent silently paid full input price every turn
+        // (BUG-004). apply_caching no-ops when caching is off. It runs inside
+        // the outcome, so a caching error reaches the post hook.
+        crate::caching::apply_caching(&mut body, &self.provider, model, &self.options, config)
+            .await?;
+        let url = send_url(&self.provider, config, &request_path(config, model));
+        let (status, response_body) =
+            if matches!(auth_scheme(self.provider.name), AuthScheme::SigV4) {
+                // ADR-052: caller custom headers ride alongside the signed
+                // Bedrock request (added post-signing).
+                let caller_headers: Vec<(String, String)> = self
+                    .provider
+                    .headers
+                    .iter()
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect();
+                let region =
+                    std::env::var(config.region_env_var).map_err(|_| Error::Validation {
+                        field: "provider".into(),
+                        message: format!("missing env var {}", config.region_env_var),
+                    })?;
+                let secret_key =
+                    std::env::var(config.secret_key_env_var).map_err(|_| Error::Validation {
+                        field: "provider".into(),
+                        message: format!("missing env var {}", config.secret_key_env_var),
+                    })?;
+                let session_token = if config.session_token_env_var.is_empty() {
+                    String::new()
+                } else {
+                    std::env::var(config.session_token_env_var).unwrap_or_default()
+                };
+                crate::http::post_json_sigv4(
+                    &url,
+                    self.provider.timeout,
+                    body,
+                    &crate::http::SigV4Credentials {
+                        access_key: &self.provider.api_key,
+                        secret_key: &secret_key,
+                        session_token: &session_token,
+                        region: &region,
+                        service: config.service_name,
+                    },
+                    &caller_headers,
+                )
+                .await?
+            } else {
+                crate::http::post_json(&url, self.provider.timeout, body, headers).await?
+            };
+        if !status.is_success() {
+            return Err(parse_api_error(
+                &self.provider,
+                status.as_u16(),
+                &response_body,
+            ));
+        }
+        decode_response_raw(
+            self.provider.name,
+            config.chat_wire_shape,
+            &response_body,
+            self.options.raw,
+        )
+    }
+
+    /// Stream's round trip: the request streamed, each text delta emitted as
+    /// it arrives, and the turn rebuilt into the Response Prompt would get
+    /// (ADR-111 TRB-004).
+    async fn stream_turn(
+        &self,
+        config: &'static ProviderSpec,
+        model: &str,
+        body: Value,
+        headers: &[(String, String)],
+        sink: &EventSink,
+    ) -> Result<Response, Error> {
+        let mut reader = crate::sse::reader::open_stream(
+            &self.provider,
+            config,
+            model,
+            body,
+            headers,
+            &self.options,
+        )
+        .await?;
+        let mut deltas = VecDeque::new();
+        loop {
+            let ended = reader.read(&mut deltas).await?;
+            while let Some(delta) = deltas.pop_front() {
+                emit(Some(sink), AgentEvent::TextDelta(delta)).await;
+            }
+            if ended {
+                return reader.into_response();
+            }
+        }
     }
 
     fn find_tool(&self, name: &str) -> Option<&Tool> {
         self.tools.iter().find(|tool| tool.name == name)
+    }
+}
+
+/// Hands `event` to the stream and waits until its reader has taken it, so
+/// the loop runs no further than the caller reads. Prompt has no sink.
+async fn emit(sink: Option<&EventSink>, event: AgentEvent) {
+    if let Some(sink) = sink {
+        sink.emit(event).await;
     }
 }
 
