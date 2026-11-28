@@ -676,6 +676,14 @@ pub fn wire_shape_turn_rebuild(chat_wire_shape: &str) -> Option<&'static [TurnRe
             TurnRebuildRow {
                 frame: "",
                 slot_key: "",
+                source: "created",
+                target: "created",
+                mode: TurnRebuildMode::SetOnce,
+                default: "",
+            },
+            TurnRebuildRow {
+                frame: "",
+                slot_key: "",
                 source: "choices[0].delta.role",
                 target: "choices[0].message.role",
                 mode: TurnRebuildMode::SetOnce,
