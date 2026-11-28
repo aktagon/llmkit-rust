@@ -6,6 +6,7 @@
 // private, and llmkit calls only part of its surface.
 #[allow(dead_code, unreachable_pub)]
 mod raw;
+pub(crate) mod reader;
 mod rebuild;
 
 pub(crate) use raw::RawSseParser;
