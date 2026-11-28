@@ -17,9 +17,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `AgentEvent` is `#[non_exhaustive]`. When `next()` returns `None`,
   `response()` returns the same `Response` `prompt` would return, with usage
   summed over the turns. The run goes no further than you read: a tool runs
-  only after you took its `ToolCall` event. The call's turns join the history
-  only when the stream completes; an error or a dropped stream leaves the
-  history unchanged and keeps the turns in `unsaved_turns()`. Middleware sees
+  only after you took its `ToolCall` event. To stop a stream, drop the
+  `AgentStream`; the stream cannot tell that you stopped reading until then.
+  The call's turns join the history before the last `TurnEnd` event, so once
+  you have taken that event the history holds the call. An error, or a
+  stream dropped before that event, leaves the history unchanged and keeps the
+  call's complete turns in `unsaved_turns()`: a model turn counts as complete
+  when every tool call in it has a result, and a turn that is not complete,
+  or was only partly streamed, is left out together with the results it
+  already has. A tool that already ran is not undone, so a retry runs it
+  again. Middleware sees
   the same events as for `prompt`. It works on Chat Completions providers; on
   another API shape the first `next()` returns `Error::Validation` naming the
   shape.
@@ -53,6 +60,16 @@ These change the behaviour of `Text::stream`.
 - **OpenRouter mid-stream errors.** An OpenRouter stream that reports an error
   in a data frame now fails with `Error::Api` of status 200 and the provider's
   message.
+
+This changes the behaviour of `Agent::prompt`.
+
+- **`unsaved_turns()` holds only complete turns.** When a `prompt` call fails,
+  for example because middleware refuses the second of two tool calls, a
+  model turn whose tool calls do not all have a result is now left out of
+  `unsaved_turns()` together with the results it already has. Before, the
+  turn and its partial results were kept, and a history built from them was
+  rejected by the provider. A tool that already ran is not undone, so a retry
+  runs it again.
 
 ## [5.1.2] — 2026-11-26
 
