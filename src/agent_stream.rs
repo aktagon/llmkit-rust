@@ -90,10 +90,18 @@ type RunFuture = Pin<Box<dyn Future<Output = Result<Response, Error>>>>;
 /// The run starts on the first `next()`, and goes no further than the
 /// caller reads: a tool runs only after its `ToolCall` event was taken. The
 /// response is the one `prompt` would return, with the usage of every turn
-/// added up. The run's turns join the agent's history only when the stream
-/// ends without an error. An error is the last item, and leaves the history
-/// as it was; so does dropping the stream before its end. Either way the
-/// run's turns are kept for `unsaved_turns`.
+/// added up.
+///
+/// To stop, drop the stream. The run cannot see that the caller stopped
+/// reading until the stream is dropped, so read `unsaved_turns` after the
+/// drop. The run's turns join the agent's history just before the last
+/// `TurnEnd` event, so a caller that has taken that event finds the history
+/// saved. An error is the last item, and leaves the history as it was; so
+/// does dropping the stream before the last `TurnEnd`. Either way the run's
+/// complete turns are kept for `unsaved_turns`: a model turn is complete when
+/// every tool call in it has a result, and a turn that is not complete, or
+/// was only partly streamed, is left out with the results it has. A tool
+/// that already ran is not undone, so a retry runs it again.
 ///
 /// Only Chat Completions providers stream an agent run; any other provider
 /// returns a validation error naming its wire shape.

@@ -1,4 +1,4 @@
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use serde_json::{Map, Value};
@@ -55,8 +55,9 @@ struct Run {
 }
 
 impl Run {
-    /// The call succeeded: its turns join the history.
-    fn save(mut self) {
+    /// The call succeeded: its turns join the history. The run is done with
+    /// its request and turns after this; only the final event is left.
+    fn save(&mut self) {
         let mut history = std::mem::take(&mut self.request.messages);
         history.append(&mut self.turns);
         lock(&self.conversation).history = history;
@@ -65,13 +66,41 @@ impl Run {
 }
 
 impl Drop for Run {
-    /// A call that failed, or whose future was dropped, keeps its turns for
-    /// `unsaved_turns` and leaves the history as it was (HANDOFF-105 F5).
+    /// A call that failed, or whose future was dropped, leaves the history
+    /// as it was and keeps its complete turns for `unsaved_turns`
+    /// (HANDOFF-105 F5, BUG-127). A dropped stream drops its run, so this is
+    /// also where a stream stop sets the unsaved turns.
     fn drop(&mut self) {
         if !self.saved {
-            lock(&self.conversation).unsaved = std::mem::take(&mut self.turns);
+            lock(&self.conversation).unsaved = complete_turns(std::mem::take(&mut self.turns));
         }
     }
+}
+
+/// The turns up to the last complete one (BUG-127, owner 2026-11-28): a
+/// trailing model turn whose tool calls do not all have a result is dropped
+/// together with the results it has, so the unsaved turns are always valid to
+/// send back. A tool that already ran is not undone.
+fn complete_turns(mut turns: Vec<Message>) -> Vec<Message> {
+    let Some(last) = turns.iter().rposition(|m| m.role == "assistant") else {
+        return turns;
+    };
+    let answered: HashSet<&str> = turns[last + 1..]
+        .iter()
+        .flat_map(|m| &m.parts)
+        .filter_map(|part| match part {
+            Part::ToolResult(result) => Some(result.tool_use_id.as_str()),
+            _ => None,
+        })
+        .collect();
+    let complete = turns[last].parts.iter().all(|part| match part {
+        Part::ToolCall(call) => answered.contains(call.id.as_str()),
+        _ => true,
+    });
+    if !complete {
+        turns.truncate(last);
+    }
+    turns
 }
 
 /// The agent loop. Cloning it shares the conversation.
@@ -115,8 +144,9 @@ impl Agent {
         lock(&self.conversation).history.clone()
     }
 
-    /// unsaved_turns returns a copy of the turns of the last failed call, for
-    /// the typed builder's `bot.unsaved_turns()` reader.
+    /// unsaved_turns returns a copy of the complete turns of the last call
+    /// that failed or was stopped, for the typed builder's
+    /// `bot.unsaved_turns()` reader.
     pub fn unsaved_turns(&self) -> Vec<Message> {
         lock(&self.conversation).unsaved.clone()
     }
@@ -145,14 +175,19 @@ impl Agent {
     /// dropped `chat` future leaves the history as it was. On any error the
     /// call returns the error that stopped it, and keeps the turns it made,
     /// tool results included, for `unsaved_turns` (owner decision 2, F5).
+    /// Only complete turns are kept: a model turn whose tool calls do not
+    /// all have a result is dropped with its results (BUG-127).
     pub async fn chat(&mut self, message: impl Into<String>) -> Result<Response, Error> {
         self.call(message.into(), None).await
     }
 
     /// The same call as [`Agent::chat`] with each turn's request streamed
     /// (ADR-111 AGS-001). The stream owns a clone of the agent; its turns
-    /// join this agent's history when it completes.
+    /// join this agent's history when it completes. The call clears the
+    /// unsaved turns of the call before at once, not when the stream is
+    /// first read (BUG-127).
     pub(crate) fn stream(&self, message: String) -> AgentStream {
+        lock(&self.conversation).unsaved.clear();
         let agent = self.clone();
         AgentStream::new(move |sink| async move { agent.call(message, Some(sink.as_ref())).await })
     }
@@ -172,9 +207,8 @@ impl Agent {
                 ),
             });
         }
-        let response = self.run_loop(&mut run, sink).await?;
-        run.save();
-        Ok(response)
+        // The last step saves the run before its final event (BUG-127).
+        self.run_loop(&mut run, sink).await
     }
 
     /// Prepares one call: the history plus the user turn, validated and with
@@ -304,6 +338,10 @@ impl Agent {
         });
         let calls = parsed_response.tool_calls();
         if calls.is_empty() {
+            // The call is complete: it joins the history BEFORE the final
+            // event, so a caller that has taken the last turn end finds the
+            // history saved even if it stops there (BUG-127).
+            run.save();
             emit(sink, AgentEvent::TurnEnd(parsed_response.usage)).await;
             // The terminal Response is the decoder's, with the loop's
             // usage total (ADR-076 SYM-004: one reader).
@@ -314,6 +352,8 @@ impl Agent {
         }
 
         for call in calls {
+            // The tool runs only once the caller has taken this event: a
+            // stop here means it never runs (BUG-127).
             emit(sink, AgentEvent::ToolCall(call.clone())).await;
             // Fire ToolCall middleware around each tool invocation.
             // ToolCall.input is the argument JSON text (HANDOFF-105 F6).
@@ -484,6 +524,98 @@ async fn emit(sink: Option<&EventSink>, event: AgentEvent) {
         sink.emit(event).await;
     }
 }
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 
 
