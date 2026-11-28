@@ -73,6 +73,7 @@ pub mod prelude {
     pub use crate::builders::{BatchHandleExt, TranscriptionHandleExt, VideoHandleExt};
 }
 
+pub use agent_stream::{AgentEvent, AgentStream};
 pub use batch::{wait_batch, BatchPoll};
 pub use builders::transcription::{wait_transcription, TranscriptionPoll};
 pub use error::{Error, StreamErrorKind};
