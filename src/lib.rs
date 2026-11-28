@@ -8,6 +8,7 @@
 //! consumed by the typed-builder terminals.
 
 mod agent;
+mod agent_stream;
 mod batch;
 pub mod builders;
 mod caching;

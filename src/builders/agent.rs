@@ -149,3 +149,11 @@ pub(crate) async fn agent_prompt(b: &mut Agent, msg: impl Into<String>) -> Resul
 pub(crate) fn agent_reset(b: &mut Agent) {
     b.state = None;
 }
+
+pub(crate) fn agent_stream(
+    b: &mut Agent,
+    msg: impl Into<String>,
+) -> crate::agent_stream::AgentStream {
+    let _ = (b, msg.into());
+    crate::agent_stream::AgentStream::failed(Error::Unsupported("agent stream".into()))
+}

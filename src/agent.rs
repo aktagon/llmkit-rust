@@ -12,6 +12,22 @@ use crate::response::{accumulate_usage, decode_response_raw, parse_api_error};
 use crate::structs::{Message, Part, ToolResult};
 use crate::{Provider, Request, Response, Tool, Usage};
 
+/// One call of the loop: what every turn sends, and what the call made.
+struct Run {
+    config: &'static ProviderSpec,
+    /// The prepared Request; its messages are the history. Each turn sends
+    /// them with the call's turns so far.
+    request: Request,
+    /// The call's turns, the user turn first; they join the history only
+    /// when the call succeeds.
+    turns: Vec<Message>,
+    /// Seeded from the first turn, not from a default: absorbing addition's
+    /// identity is a REPORTED zero, and `Usage::default()` reports nothing,
+    /// so an all-None seed would absorb every turn back to nothing
+    /// (ADR-081 AVAIL-005).
+    total_usage: Option<Usage>,
+}
+
 pub struct Agent {
     provider: Provider,
     /// The Request every turn sends, without its messages: the model, system,
@@ -90,12 +106,29 @@ impl Agent {
     /// tool results included, for `unsaved_turns` (owner decision 2, F5).
     pub async fn chat(&mut self, message: impl Into<String>) -> Result<Response, Error> {
         self.unsaved.clear();
+        let mut run = self.begin(message)?;
+        match self.run_loop(&mut run).await {
+            Ok(response) => {
+                self.history = run.request.messages;
+                self.history.append(&mut run.turns);
+                Ok(response)
+            }
+            Err(err) => {
+                self.unsaved = run.turns;
+                Err(err)
+            }
+        }
+    }
+
+    /// Prepares one call: the history plus the user turn, validated and with
+    /// the model resolved. Nothing is sent.
+    fn begin(&self, message: impl Into<String>) -> Result<Run, Error> {
         crate::request::validate_provider(&self.provider)?;
         let config = provider_config(self.provider.name);
         let mut messages = self.history.clone();
         // A user turn is llmkit's own, never a provider's.
         messages.push(Message::new("user", message));
-        let mut prepared = prepare_request(
+        let mut request = prepare_request(
             &self.provider,
             config,
             &Request {
@@ -103,245 +136,226 @@ impl Agent {
                 ..self.request.clone()
             },
         )?;
-        let mut turns = prepared.messages.split_off(self.history.len());
-        match self
-            .run_tool_loop(config, prepared.clone(), &mut turns)
-            .await
-        {
-            Ok(response) => {
-                self.history = prepared.messages;
-                self.history.append(&mut turns);
-                Ok(response)
-            }
-            Err(err) => {
-                self.unsaved = turns;
-                Err(err)
-            }
-        }
+        let turns = request.messages.split_off(self.history.len());
+        Ok(Run {
+            config,
+            request,
+            turns,
+            total_usage: None,
+        })
     }
 
-    /// `request` is the prepared Request; its messages are the history, and
-    /// each turn sends them with the call's turns so far, and appends each new
-    /// turn to `turns`.
-    async fn run_tool_loop(
-        &self,
-        config: &'static ProviderSpec,
-        request: Request,
-        turns: &mut Vec<Message>,
-    ) -> Result<Response, Error> {
-        // The middleware fires around every LLM call (`MiddlewareOp::LlmRequest`)
-        // and every tool invocation (`MiddlewareOp::ToolCall`).
-        let middleware = self.options.middleware.clone();
-        // Seeded from the first turn, not from a default: absorbing addition's
-        // identity is a REPORTED zero, and `Usage::default()` reports nothing,
-        // so an all-None seed would absorb every turn back to nothing
-        // (ADR-081 AVAIL-005).
-        let mut total_usage: Option<Usage> = None;
-
+    /// The agent loop: steps until a turn asks for no tool, or the iteration
+    /// limit is reached.
+    async fn run_loop(&self, run: &mut Run) -> Result<Response, Error> {
         for _ in 0..self.max_tool_iterations {
-            // Build the request through the shared encoder (ADR-026 PIPE-001,
-            // ADR-098 RQC-001, RQC-017): the agent constructs no body of its
-            // own. Its history becomes the Request's messages, and encode_chat
-            // checks every turn before the pre hook fires, as on the
-            // Text/batch path.
-            let turn_request = Request {
-                messages: request
-                    .messages
-                    .iter()
-                    .chain(turns.iter())
-                    .cloned()
-                    .collect(),
-                ..request.clone()
-            };
-            let ChatRequest {
-                request: turn_request,
-                mut body,
-                headers: content,
-            } = encode_chat(&self.provider, config, &turn_request)?;
-            let model = turn_request.model.clone();
-            let url = send_url(&self.provider, config, &request_path(config, &model));
-            let headers = send_headers(&self.provider, config, &content);
-
-            // Fire LlmRequest middleware around each turn of the agent loop.
-            let llm_event = Event {
-                op: MiddlewareOp::LlmRequest,
-                provider: format!("{:?}", self.provider.name),
-                model_unlisted: !crate::model_lookup::chat_model_listed(self.provider.name, &model),
-                model: model.clone(),
-                ..Event::default()
-            };
-            let llm_start = crate::clock::Instant::now();
-            fire_pre(&middleware, &llm_event)?;
-
-            let llm_outcome: Result<Response, Error> = (async {
-                // Caching is a shared request-construction step (ADR-026):
-                // applied on every send path by construction, like the Text
-                // path. Before this, a .caching() agent silently paid full
-                // input price every turn (BUG-004). apply_caching no-ops when
-                // caching is off. It runs inside the outcome, so a caching
-                // error reaches the post hook.
-                crate::caching::apply_caching(
-                    &mut body,
-                    &self.provider,
-                    &model,
-                    &self.options,
-                    config,
-                )
-                .await?;
-                let (status, response_body) =
-                    if matches!(auth_scheme(self.provider.name), AuthScheme::SigV4) {
-                        // ADR-052: caller custom headers ride alongside the
-                        // signed Bedrock request (added post-signing).
-                        let caller_headers: Vec<(String, String)> = self
-                            .provider
-                            .headers
-                            .iter()
-                            .map(|(k, v)| (k.clone(), v.clone()))
-                            .collect();
-                        let region = std::env::var(config.region_env_var).map_err(|_| {
-                            Error::Validation {
-                                field: "provider".into(),
-                                message: format!("missing env var {}", config.region_env_var),
-                            }
-                        })?;
-                        let secret_key =
-                            std::env::var(config.secret_key_env_var).map_err(|_| {
-                                Error::Validation {
-                                    field: "provider".into(),
-                                    message: format!(
-                                        "missing env var {}",
-                                        config.secret_key_env_var
-                                    ),
-                                }
-                            })?;
-                        let session_token = if config.session_token_env_var.is_empty() {
-                            String::new()
-                        } else {
-                            std::env::var(config.session_token_env_var).unwrap_or_default()
-                        };
-                        crate::http::post_json_sigv4(
-                            &url,
-                            self.provider.timeout,
-                            body,
-                            &crate::http::SigV4Credentials {
-                                access_key: &self.provider.api_key,
-                                secret_key: &secret_key,
-                                session_token: &session_token,
-                                region: &region,
-                                service: config.service_name,
-                            },
-                            &caller_headers,
-                        )
-                        .await?
-                    } else {
-                        crate::http::post_json(&url, self.provider.timeout, body, &headers).await?
-                    };
-                if !status.is_success() {
-                    return Err(parse_api_error(
-                        &self.provider,
-                        status.as_u16(),
-                        &response_body,
-                    ));
-                }
-                decode_response_raw(
-                    self.provider.name,
-                    config.chat_wire_shape,
-                    &response_body,
-                    self.options.raw,
-                )
-            })
-            .await;
-
-            let mut llm_post = llm_event.clone();
-            llm_post.duration = Some(llm_start.elapsed());
-            match &llm_outcome {
-                // Per-TURN usage, not the running total: a middleware observing
-                // one request should see what that request consumed.
-                Ok(resp) => llm_post.usage = Some(resp.usage),
-                Err(err) => set_event_error(&mut llm_post, err),
-            }
-            fire_post(&middleware, &llm_post);
-
-            let parsed_response = llm_outcome?;
-            total_usage = Some(match total_usage {
-                Some(total) => accumulate_usage(total, parsed_response.usage),
-                None => parsed_response.usage,
-            });
-
-            // Record the assistant turn as the response's parts: its text and
-            // its tool calls, in the order the provider sent them (owner
-            // decision 1, HANDOFF-105 F4). provider_turn is the same turn as
-            // the provider wrote it, and is what the NEXT request sends
-            // (ADR-085). Before F4 the loop kept only the tool calls of a tool
-            // turn, which dropped the model's text beside them.
-            turns.push(Message {
-                role: "assistant".into(),
-                parts: parsed_response.parts.clone(),
-                provider_turn: parsed_response.provider_turn.clone(),
-            });
-            let calls = parsed_response.tool_calls();
-            if calls.is_empty() {
-                // The terminal Response is the decoder's, with the loop's
-                // usage total (ADR-076 SYM-004: one reader).
-                return Ok(Response {
-                    usage: total_usage.unwrap_or_default(),
-                    ..parsed_response
-                });
-            }
-
-            for call in calls {
-                // Fire ToolCall middleware around each tool invocation.
-                // ToolCall.input is the argument JSON text (HANDOFF-105 F6).
-                // Tool authors' run() callback takes a Map, so parse the text
-                // into one (defaulting to {} when input is absent, null or not
-                // an object).
-                let call_input_map: Map<String, Value> = call
-                    .input
-                    .as_deref()
-                    .and_then(|text| serde_json::from_str(text).ok())
-                    .unwrap_or_default();
-                let tool_event = Event {
-                    op: MiddlewareOp::ToolCall,
-                    provider: format!("{:?}", self.provider.name),
-                    model: model.clone(),
-                    tool: call.name.clone(),
-                    args: call_input_map
-                        .iter()
-                        .map(|(k, v)| (k.clone(), v.clone()))
-                        .collect(),
-                    ..Event::default()
-                };
-                let tool_start = crate::clock::Instant::now();
-                fire_pre(&middleware, &tool_event)?;
-
-                let content = match self.find_tool(&call.name) {
-                    Some(tool) => tool
-                        .run(call_input_map)
-                        .unwrap_or_else(|error| format!("error: {error}")),
-                    None => format!("error: unknown tool {:?}", call.name),
-                };
-
-                let mut tool_post = tool_event.clone();
-                tool_post.result = content.clone();
-                tool_post.duration = Some(tool_start.elapsed());
-                fire_post(&middleware, &tool_post);
-
-                // One tool turn per result (ADR-100 MSG-009).
-                turns.push(Message {
-                    role: "tool".into(),
-                    parts: vec![Part::ToolResult(ToolResult {
-                        tool_use_id: call.id,
-                        content,
-                    })],
-                    provider_turn: None,
-                });
+            if let Some(response) = self.step(run).await? {
+                return Ok(response);
             }
         }
-
         Err(Error::Unsupported(format!(
             "max tool iterations ({}) reached",
             self.max_tool_iterations
         )))
+    }
+
+    /// One step of the loop (ADR-111 AGS-003, STEP-001..003): one provider
+    /// round trip, then the tool runs that turn asks for. Returns the final
+    /// Response when the turn asks for no tool, and `None` when the loop goes
+    /// on. Errors are returned, never kept.
+    async fn step(&self, run: &mut Run) -> Result<Option<Response>, Error> {
+        let config = run.config;
+        // The middleware fires around every LLM call (`MiddlewareOp::LlmRequest`)
+        // and every tool invocation (`MiddlewareOp::ToolCall`).
+        let middleware = self.options.middleware.clone();
+        // Build the request through the shared encoder (ADR-026 PIPE-001,
+        // ADR-098 RQC-001, RQC-017): the agent constructs no body of its
+        // own. Its history becomes the Request's messages, and encode_chat
+        // checks every turn before the pre hook fires, as on the
+        // Text/batch path.
+        let turn_request = Request {
+            messages: run
+                .request
+                .messages
+                .iter()
+                .chain(run.turns.iter())
+                .cloned()
+                .collect(),
+            ..run.request.clone()
+        };
+        let ChatRequest {
+            request: turn_request,
+            mut body,
+            headers: content,
+        } = encode_chat(&self.provider, config, &turn_request)?;
+        let model = turn_request.model.clone();
+        let url = send_url(&self.provider, config, &request_path(config, &model));
+        let headers = send_headers(&self.provider, config, &content);
+
+        // Fire LlmRequest middleware around each turn of the agent loop.
+        let llm_event = Event {
+            op: MiddlewareOp::LlmRequest,
+            provider: format!("{:?}", self.provider.name),
+            model_unlisted: !crate::model_lookup::chat_model_listed(self.provider.name, &model),
+            model: model.clone(),
+            ..Event::default()
+        };
+        let llm_start = crate::clock::Instant::now();
+        fire_pre(&middleware, &llm_event)?;
+
+        let llm_outcome: Result<Response, Error> = (async {
+            // Caching is a shared request-construction step (ADR-026):
+            // applied on every send path by construction, like the Text
+            // path. Before this, a .caching() agent silently paid full
+            // input price every turn (BUG-004). apply_caching no-ops when
+            // caching is off. It runs inside the outcome, so a caching
+            // error reaches the post hook.
+            crate::caching::apply_caching(&mut body, &self.provider, &model, &self.options, config)
+                .await?;
+            let (status, response_body) =
+                if matches!(auth_scheme(self.provider.name), AuthScheme::SigV4) {
+                    // ADR-052: caller custom headers ride alongside the
+                    // signed Bedrock request (added post-signing).
+                    let caller_headers: Vec<(String, String)> = self
+                        .provider
+                        .headers
+                        .iter()
+                        .map(|(k, v)| (k.clone(), v.clone()))
+                        .collect();
+                    let region =
+                        std::env::var(config.region_env_var).map_err(|_| Error::Validation {
+                            field: "provider".into(),
+                            message: format!("missing env var {}", config.region_env_var),
+                        })?;
+                    let secret_key = std::env::var(config.secret_key_env_var).map_err(|_| {
+                        Error::Validation {
+                            field: "provider".into(),
+                            message: format!("missing env var {}", config.secret_key_env_var),
+                        }
+                    })?;
+                    let session_token = if config.session_token_env_var.is_empty() {
+                        String::new()
+                    } else {
+                        std::env::var(config.session_token_env_var).unwrap_or_default()
+                    };
+                    crate::http::post_json_sigv4(
+                        &url,
+                        self.provider.timeout,
+                        body,
+                        &crate::http::SigV4Credentials {
+                            access_key: &self.provider.api_key,
+                            secret_key: &secret_key,
+                            session_token: &session_token,
+                            region: &region,
+                            service: config.service_name,
+                        },
+                        &caller_headers,
+                    )
+                    .await?
+                } else {
+                    crate::http::post_json(&url, self.provider.timeout, body, &headers).await?
+                };
+            if !status.is_success() {
+                return Err(parse_api_error(
+                    &self.provider,
+                    status.as_u16(),
+                    &response_body,
+                ));
+            }
+            decode_response_raw(
+                self.provider.name,
+                config.chat_wire_shape,
+                &response_body,
+                self.options.raw,
+            )
+        })
+        .await;
+
+        let mut llm_post = llm_event.clone();
+        llm_post.duration = Some(llm_start.elapsed());
+        match &llm_outcome {
+            // Per-TURN usage, not the running total: a middleware observing
+            // one request should see what that request consumed.
+            Ok(resp) => llm_post.usage = Some(resp.usage),
+            Err(err) => set_event_error(&mut llm_post, err),
+        }
+        fire_post(&middleware, &llm_post);
+
+        let parsed_response = llm_outcome?;
+        run.total_usage = Some(match run.total_usage {
+            Some(total) => accumulate_usage(total, parsed_response.usage),
+            None => parsed_response.usage,
+        });
+
+        // Record the assistant turn as the response's parts: its text and
+        // its tool calls, in the order the provider sent them (owner
+        // decision 1, HANDOFF-105 F4). provider_turn is the same turn as
+        // the provider wrote it, and is what the NEXT request sends
+        // (ADR-085). Before F4 the loop kept only the tool calls of a tool
+        // turn, which dropped the model's text beside them.
+        run.turns.push(Message {
+            role: "assistant".into(),
+            parts: parsed_response.parts.clone(),
+            provider_turn: parsed_response.provider_turn.clone(),
+        });
+        let calls = parsed_response.tool_calls();
+        if calls.is_empty() {
+            // The terminal Response is the decoder's, with the loop's
+            // usage total (ADR-076 SYM-004: one reader).
+            return Ok(Some(Response {
+                usage: run.total_usage.unwrap_or_default(),
+                ..parsed_response
+            }));
+        }
+
+        for call in calls {
+            // Fire ToolCall middleware around each tool invocation.
+            // ToolCall.input is the argument JSON text (HANDOFF-105 F6).
+            // Tool authors' run() callback takes a Map, so parse the text
+            // into one (defaulting to {} when input is absent, null or not
+            // an object).
+            let call_input_map: Map<String, Value> = call
+                .input
+                .as_deref()
+                .and_then(|text| serde_json::from_str(text).ok())
+                .unwrap_or_default();
+            let tool_event = Event {
+                op: MiddlewareOp::ToolCall,
+                provider: format!("{:?}", self.provider.name),
+                model: model.clone(),
+                tool: call.name.clone(),
+                args: call_input_map
+                    .iter()
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect(),
+                ..Event::default()
+            };
+            let tool_start = crate::clock::Instant::now();
+            fire_pre(&middleware, &tool_event)?;
+
+            let content = match self.find_tool(&call.name) {
+                Some(tool) => tool
+                    .run(call_input_map)
+                    .unwrap_or_else(|error| format!("error: {error}")),
+                None => format!("error: unknown tool {:?}", call.name),
+            };
+
+            let mut tool_post = tool_event.clone();
+            tool_post.result = content.clone();
+            tool_post.duration = Some(tool_start.elapsed());
+            fire_post(&middleware, &tool_post);
+
+            // One tool turn per result (ADR-100 MSG-009).
+            run.turns.push(Message {
+                role: "tool".into(),
+                parts: vec![Part::ToolResult(ToolResult {
+                    tool_use_id: call.id,
+                    content,
+                })],
+                provider_turn: None,
+            });
+        }
+        Ok(None)
     }
 
     fn find_tool(&self, name: &str) -> Option<&Tool> {

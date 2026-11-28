@@ -39,6 +39,7 @@ use self::video::{video_preview_request, video_resume, video_submit};
 /// The defaultSeconds fact of Timeout.
 pub(crate) const DEFAULT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(600);
 
+use crate::agent_stream::AgentStream;
 use crate::error::Error;
 use crate::image::Part;
 use crate::middleware::MiddlewareFn;
