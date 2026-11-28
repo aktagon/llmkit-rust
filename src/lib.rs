@@ -41,6 +41,7 @@ mod response;
 mod response_parts;
 mod sigv4;
 mod speech;
+mod sse;
 mod stream;
 mod structs;
 mod telemetry;
