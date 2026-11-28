@@ -73,6 +73,19 @@ pub mod prelude {
     pub use crate::builders::{BatchHandleExt, TranscriptionHandleExt, VideoHandleExt};
 }
 
+/// Not part of the public API, and it may change in any release: the
+/// stream-wire conformance suite's entry to the stream reader (ADR-111
+/// TRB-008). An integration test reaches only public items, and the suite
+/// compares the rebuilt body's bytes, which no public value carries.
+#[doc(hidden)]
+pub mod __stream_wire {
+    /// The one-shot body a whole Chat Completions stream from `provider`
+    /// rebuilds to, or the error its reader returns.
+    pub fn rebuild(provider: crate::ProviderName, sse: &[u8]) -> Result<String, crate::Error> {
+        crate::sse::reader::rebuild_bytes(&crate::Provider::new(provider, ""), sse)
+    }
+}
+
 pub use agent_stream::{AgentEvent, AgentStream};
 pub use batch::{wait_batch, BatchPoll};
 pub use builders::transcription::{wait_transcription, TranscriptionPoll};
