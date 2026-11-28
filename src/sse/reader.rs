@@ -110,24 +110,25 @@ impl Reader {
 /// Rebuilds the one-shot body a whole Chat Completions stream stands for,
 /// fed as one chunk: the stream-wire suite's entry to the reader
 /// (ADR-111 TRB-008).
-pub(crate) fn rebuild_bytes(provider: &Provider, sse: &[u8]) -> Result<String, Error> {
-    let config = crate::providers::generated::providers::provider_config(provider.name);
-    let mut frames = Frames::new(provider, config, false)?;
-    let mut deltas = VecDeque::new();
-    if !frames.chunk(sse, &mut deltas)? {
-        frames.end()?;
-    }
-    match frames.rebuild.take() {
-        Some(rebuild) => rebuild.finish(),
-        None => Err(Error::Validation {
-            field: "provider".into(),
-            message: format!(
-                "the {} wire shape has no rebuild rows",
-                config.chat_wire_shape
-            ),
-        }),
-    }
-}
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 /// The stream reader's state: the parser, the limits, and what the events
 /// read so far hold. It reads bytes; [`Reader`] fetches them.
