@@ -1272,12 +1272,15 @@ impl Agent {
         }
     }
 
-    /// bot.unsaved_turns() returns the turns of the last .prompt()
-    /// call when it failed, in order: the user turn, then each
-    /// assistant turn and tool result the call made (HANDOFF-105 F5).
-    /// A failed call leaves the history as it was, so these turns are
-    /// in no history. Empty after a call that succeeded, after a call
-    /// rejected before it started, and before the first .prompt() call.
+    /// bot.unsaved_turns() returns the turns of the last .prompt() or
+    /// .stream() call when it failed or was stopped, in order: the user
+    /// turn, then each complete assistant turn and its tool results. An
+    /// assistant turn whose tool calls do not all have results is left
+    /// out, so the turns are always valid to send again. A failed or
+    /// stopped call leaves the history as it was, so these turns are in
+    /// no history. Tools that ran are not undone. Empty after a call
+    /// that succeeded, after a call rejected before it started, and
+    /// before the first call. A stream is stopped when it is dropped.
     pub fn unsaved_turns(&self) -> Vec<crate::structs::Message> {
         match &self.state {
             Some(state) => state.unsaved_turns(),
