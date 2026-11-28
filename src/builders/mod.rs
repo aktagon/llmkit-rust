@@ -22,7 +22,7 @@ mod upload;
 mod video;
 
 use self::agent::AgentState;
-use self::agent::{agent_prompt, agent_reset};
+use self::agent::{agent_prompt, agent_reset, agent_stream};
 use self::batch::text_batch;
 pub use self::batch::BatchHandleExt;
 use self::image::{image_generate, image_preview_request};
@@ -1303,6 +1303,10 @@ impl Agent {
 
     pub async fn prompt(&mut self, msg: impl Into<String>) -> Result<Response, Error> {
         agent_prompt(self, msg).await
+    }
+
+    pub fn stream(&mut self, msg: impl Into<String>) -> AgentStream {
+        agent_stream(self, msg)
     }
 
     pub fn reset(&mut self) {
