@@ -39,11 +39,8 @@ pub(crate) async fn open_stream(
     headers: &[(String, String)],
     options: &SendOptions,
 ) -> Result<Reader, Error> {
-    let (stream, locators) =
-        stream_settings(provider, config).ok_or_else(|| Error::Validation {
-            field: "provider".into(),
-            message: format!("streaming not supported: {:?}", provider.name),
-        })?;
+    let frames = Frames::new(provider, config, options.raw)?;
+    let stream = frames.stream;
     let url = build_stream_url(provider, config, stream, model);
     crate::caching::apply_caching(&mut body, provider, model, options, config).await?;
     if !stream.param.is_empty() {
@@ -80,27 +77,61 @@ pub(crate) async fn open_stream(
         // the caller as it arrives, and each read waits at most the idle
         // timeout.
         body: crate::http::Body::new(response, provider.timeout),
-        parser: RawSseParser::new(),
-        pending: 0,
-        done: false,
-        stream,
-        provider: provider.name,
-        provider_slug: config.slug,
-        chat_wire_shape: config.chat_wire_shape,
-        raw: options.raw,
-        rebuild: wire_shape_turn_rebuild(config.chat_wire_shape).map(Rebuild::new),
-        finish_loc: parse_stream_finish_path(locators.finish_reason),
-        id_loc: parse_stream_finish_path(locators.id),
-        model_loc: parse_stream_finish_path(locators.model),
-        usage: Usage::default(),
-        full_text: String::new(),
-        fields: StreamFields::default(),
+        frames,
     })
 }
 
 /// The reply body and everything read from it so far.
 pub(crate) struct Reader {
     body: crate::http::Body,
+    frames: Frames,
+}
+
+impl Reader {
+    /// Reads one chunk and appends its text deltas to `deltas`. Returns true
+    /// when the reply has ended with its done signal, or at the end of a body
+    /// whose shape declares none.
+    pub(crate) async fn read(&mut self, deltas: &mut VecDeque<String>) -> Result<bool, Error> {
+        if self.frames.done {
+            return Ok(true);
+        }
+        match self.body.next_chunk().await? {
+            Some(chunk) => self.frames.chunk(&chunk, deltas),
+            None => self.frames.end(),
+        }
+    }
+
+    /// The reply's Response ([`Frames::into_response`]).
+    pub(crate) fn into_response(self) -> Result<Response, Error> {
+        self.frames.into_response()
+    }
+}
+
+/// Rebuilds the one-shot body a whole Chat Completions stream stands for,
+/// fed as one chunk: the stream-wire suite's entry to the reader
+/// (ADR-111 TRB-008).
+pub(crate) fn rebuild_bytes(provider: &Provider, sse: &[u8]) -> Result<String, Error> {
+    let config = crate::providers::generated::providers::provider_config(provider.name);
+    let mut frames = Frames::new(provider, config, false)?;
+    let mut deltas = VecDeque::new();
+    if !frames.chunk(sse, &mut deltas)? {
+        frames.end()?;
+    }
+    match frames.rebuild.take() {
+        Some(rebuild) => rebuild.finish(),
+        None => Err(Error::Validation {
+            field: "provider".into(),
+            message: format!(
+                "the {} wire shape has no rebuild rows",
+                config.chat_wire_shape
+            ),
+        }),
+    }
+}
+
+/// The stream reader's state: the parser, the limits, and what the events
+/// read so far hold. It reads bytes; [`Reader`] fetches them.
+pub(crate) struct Frames {
     parser: RawSseParser,
     /// Bytes fed to the parser since it last dispatched an event.
     pending: usize,
@@ -121,7 +152,7 @@ pub(crate) struct Reader {
     fields: StreamFields,
 }
 
-impl Drop for Reader {
+impl Drop for Frames {
     /// An early stop: the parser stops, and dropping the body cancels the
     /// request.
     fn drop(&mut self) {
@@ -129,31 +160,54 @@ impl Drop for Reader {
     }
 }
 
-impl Reader {
-    /// Reads one chunk and appends its text deltas to `deltas`. Returns true
-    /// when the reply has ended with its done signal, or at the end of a body
-    /// whose shape declares none.
-    pub(crate) async fn read(&mut self, deltas: &mut VecDeque<String>) -> Result<bool, Error> {
-        if self.done {
-            return Ok(true);
+impl Frames {
+    fn new(provider: &Provider, config: &ProviderSpec, raw: bool) -> Result<Frames, Error> {
+        let (stream, locators) =
+            stream_settings(provider, config).ok_or_else(|| Error::Validation {
+                field: "provider".into(),
+                message: format!("streaming not supported: {:?}", provider.name),
+            })?;
+        Ok(Frames {
+            parser: RawSseParser::new(),
+            pending: 0,
+            done: false,
+            stream,
+            provider: provider.name,
+            provider_slug: config.slug,
+            chat_wire_shape: config.chat_wire_shape,
+            raw,
+            rebuild: wire_shape_turn_rebuild(config.chat_wire_shape).map(Rebuild::new),
+            finish_loc: parse_stream_finish_path(locators.finish_reason),
+            id_loc: parse_stream_finish_path(locators.id),
+            model_loc: parse_stream_finish_path(locators.model),
+            usage: Usage::default(),
+            full_text: String::new(),
+            fields: StreamFields::default(),
+        })
+    }
+
+    /// The end of the body. A trailing event with no blank line after it is
+    /// discarded (TRB-005); a shape that declares a done signal and never
+    /// sent it is `incomplete`. Returns true: the reply has ended.
+    fn end(&mut self) -> Result<bool, Error> {
+        self.parser.finish();
+        if self.declares_done() {
+            return Err(Error::stream(
+                StreamErrorKind::Incomplete,
+                format!(
+                    "the reply ended before its done signal {:?}",
+                    self.done_name()
+                ),
+            ));
         }
-        let Some(chunk) = self.body.next_chunk().await? else {
-            // A trailing event with no blank line after it is discarded
-            // (TRB-005).
-            self.parser.finish();
-            if self.declares_done() {
-                return Err(Error::stream(
-                    StreamErrorKind::Incomplete,
-                    format!(
-                        "the reply ended before its done signal {:?}",
-                        self.done_name()
-                    ),
-                ));
-            }
-            return Ok(true);
-        };
+        Ok(true)
+    }
+
+    /// Feeds one chunk and appends its text deltas to `deltas`. Returns true
+    /// on the done signal.
+    fn chunk(&mut self, chunk: &[u8], deltas: &mut VecDeque<String>) -> Result<bool, Error> {
         self.pending += chunk.len();
-        let events = self.parser.feed(&chunk);
+        let events = self.parser.feed(chunk);
         if !events.is_empty() {
             self.pending = 0;
         }
