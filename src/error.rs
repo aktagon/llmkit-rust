@@ -122,6 +122,51 @@ pub enum Error {
         video: Box<crate::structs::VideoResponse>,
         source: Box<Error>,
     },
+    /// A streamed reply could not be read to its end. A failure the provider
+    /// reports inside the stream is [`Error::Api`] with `status_code` 200,
+    /// not this variant. `kind` says what went wrong; `message` describes it
+    /// for a person.
+    #[error("stream {}: {message}", kind.as_str())]
+    Stream {
+        kind: StreamErrorKind,
+        message: String,
+    },
+}
+
+/// Why a streamed reply could not be read ([`Error::Stream`]).
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+#[non_exhaustive]
+pub enum StreamErrorKind {
+    /// A limit was passed: 16 MiB received with no complete event, or a
+    /// rebuilt turn of more than 16 MiB.
+    TooLarge,
+    /// The reply ended before the done signal its provider sends, such as
+    /// Chat Completions' `data: [DONE]` and the blank line after it.
+    Incomplete,
+    /// The stream contradicted itself: a field that is sent once arrived with
+    /// two different values, or text arrived as something other than a
+    /// string.
+    Malformed,
+}
+
+impl StreamErrorKind {
+    /// The kind as `"too_large"`, `"incomplete"` or `"malformed"`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            StreamErrorKind::TooLarge => "too_large",
+            StreamErrorKind::Incomplete => "incomplete",
+            StreamErrorKind::Malformed => "malformed",
+        }
+    }
+}
+
+impl Error {
+    pub(crate) fn stream(kind: StreamErrorKind, message: impl Into<String>) -> Error {
+        Error::Stream {
+            kind,
+            message: message.into(),
+        }
+    }
 }
 
 impl Error {
