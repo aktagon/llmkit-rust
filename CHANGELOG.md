@@ -5,6 +5,72 @@ All notable changes to the Rust SDK are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [5.2.0] — 2026-11-28
+
+### Added
+
+- **`Agent::stream`.** `bot.stream(msg)` runs the same tool loop as
+  `bot.prompt(msg)` and streams each turn. It returns an `AgentStream`. Call
+  `next().await` to receive each `AgentEvent`: `TextDelta` as each piece of
+  text arrives, `ToolCall` once the turn is complete and before the tool runs,
+  `ToolResult` after the tool ran, and `TurnEnd` with that turn's usage.
+  `AgentEvent` is `#[non_exhaustive]`. When `next()` returns `None`,
+  `response()` returns the same `Response` `prompt` would return, with usage
+  summed over the turns. The run goes no further than you read: a tool runs
+  only after you took its `ToolCall` event. To stop a stream, drop the
+  `AgentStream`; the stream cannot tell that you stopped reading until then.
+  The call's turns join the history before the last `TurnEnd` event, so once
+  you have taken that event the history holds the call. An error, or a
+  stream dropped before that event, leaves the history unchanged and keeps the
+  call's complete turns in `unsaved_turns()`: a model turn counts as complete
+  when every tool call in it has a result, and a turn that is not complete,
+  or was only partly streamed, is left out together with the results it
+  already has. A tool that already ran is not undone, so a retry runs it
+  again. Middleware sees
+  the same events as for `prompt`. It works on Chat Completions providers; on
+  another API shape the first `next()` returns `Error::Validation` naming the
+  shape.
+- **`Error::Stream` and `StreamErrorKind`.** A stream that cannot be read to a
+  complete turn returns `Error::Stream { kind, message }`. `kind` is
+  `StreamErrorKind::TooLarge` (`"too_large"`), `Incomplete` (`"incomplete"`) or
+  `Malformed` (`"malformed"`); `kind.as_str()` returns the quoted name.
+
+### Changed
+
+These change the behaviour of `Text::stream`.
+
+- **Chat Completions streams report the whole response.** `response()` now
+  carries every usage dimension the provider reports (cache, reasoning and
+  cost as well as input and output), the response's `created` time, the
+  finish reason and the provider turn, as `prompt` does.
+- **A Chat Completions stream must end with `[DONE]`.** A stream that ends
+  without `data: [DONE]`, or without the blank line after it, now fails with
+  `Error::Stream` of kind `Incomplete`. It succeeded before. Every live
+  provider we tested ends its streams this way. The same holds for a stream
+  whose provider ends it with a done event, such as Anthropic's
+  `message_stop`.
+- **Server-sent events are read to the specification.** A `data:` field
+  without a space after the colon, CR line ends, a leading byte order mark and
+  data split over several `data:` lines are now read. An event with no blank
+  line after it at the end of the stream is discarded. Invalid UTF-8 becomes
+  U+FFFD.
+- **16 MiB limits.** A stream that sends more than 16 MiB without completing an
+  event, or whose rebuilt turn passes 16 MiB, fails with `Error::Stream` of
+  kind `TooLarge`. There was no limit before.
+- **OpenRouter mid-stream errors.** An OpenRouter stream that reports an error
+  in a data frame now fails with `Error::Api` of status 200 and the provider's
+  message.
+
+This changes the behaviour of `Agent::prompt`.
+
+- **`unsaved_turns()` holds only complete turns.** When a `prompt` call fails,
+  for example because middleware refuses the second of two tool calls, a
+  model turn whose tool calls do not all have a result is now left out of
+  `unsaved_turns()` together with the results it already has. Before, the
+  turn and its partial results were kept, and a history built from them was
+  rejected by the provider. A tool that already ran is not undone, so a retry
+  runs it again.
+
 ## [5.1.2] — 2026-11-26
 
 ### Fixed

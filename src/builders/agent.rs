@@ -20,6 +20,7 @@
 //! builder.
 
 use crate::agent::Agent as LegacyAgent;
+use crate::agent_stream::AgentStream;
 use crate::error::Error;
 use crate::options::SendOptions;
 use crate::structs::{Request, Response, ToolDefinition};
@@ -148,4 +149,19 @@ pub(crate) async fn agent_prompt(b: &mut Agent, msg: impl Into<String>) -> Resul
 /// re-supplies them on re-init.
 pub(crate) fn agent_reset(b: &mut Agent) {
     b.state = None;
+}
+
+/// ADR-111 AGS-001: the same call as `.prompt()`, with each turn streamed.
+/// The stream owns what it needs and borrows nothing from the builder; it
+/// shares the agent's conversation, so its turns join this builder's history
+/// when it completes. A setup error is the stream's only item.
+pub(crate) fn agent_stream(b: &mut Agent, msg: impl Into<String>) -> AgentStream {
+    if b.state.is_none() {
+        match init_agent(b) {
+            Ok(state) => b.state = Some(state),
+            Err(error) => return AgentStream::failed(error),
+        }
+    }
+    let state = b.state.as_ref().expect("state initialized above");
+    state.agent.stream(msg.into())
 }

@@ -22,7 +22,7 @@ mod upload;
 mod video;
 
 use self::agent::AgentState;
-use self::agent::{agent_prompt, agent_reset};
+use self::agent::{agent_prompt, agent_reset, agent_stream};
 use self::batch::text_batch;
 pub use self::batch::BatchHandleExt;
 use self::image::{image_generate, image_preview_request};
@@ -39,6 +39,7 @@ use self::video::{video_preview_request, video_resume, video_submit};
 /// The defaultSeconds fact of Timeout.
 pub(crate) const DEFAULT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(600);
 
+use crate::agent_stream::AgentStream;
 use crate::error::Error;
 use crate::image::Part;
 use crate::middleware::MiddlewareFn;
@@ -1271,12 +1272,15 @@ impl Agent {
         }
     }
 
-    /// bot.unsaved_turns() returns the turns of the last .prompt()
-    /// call when it failed, in order: the user turn, then each
-    /// assistant turn and tool result the call made (HANDOFF-105 F5).
-    /// A failed call leaves the history as it was, so these turns are
-    /// in no history. Empty after a call that succeeded, after a call
-    /// rejected before it started, and before the first .prompt() call.
+    /// bot.unsaved_turns() returns the turns of the last .prompt() or
+    /// .stream() call when it failed or was stopped, in order: the user
+    /// turn, then each complete assistant turn and its tool results. An
+    /// assistant turn whose tool calls do not all have results is left
+    /// out, so the turns are always valid to send again. A failed or
+    /// stopped call leaves the history as it was, so these turns are in
+    /// no history. Tools that ran are not undone. Empty after a call
+    /// that succeeded, after a call rejected before it started, and
+    /// before the first call. A stream is stopped when it is dropped.
     pub fn unsaved_turns(&self) -> Vec<crate::structs::Message> {
         match &self.state {
             Some(state) => state.unsaved_turns(),
@@ -1303,6 +1307,10 @@ impl Agent {
 
     pub async fn prompt(&mut self, msg: impl Into<String>) -> Result<Response, Error> {
         agent_prompt(self, msg).await
+    }
+
+    pub fn stream(&mut self, msg: impl Into<String>) -> AgentStream {
+        agent_stream(self, msg)
     }
 
     pub fn reset(&mut self) {

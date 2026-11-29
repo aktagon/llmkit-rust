@@ -412,7 +412,11 @@ pub fn stream_config(provider: ProviderName) -> Option<&'static StreamDef> {
             usage_opt_in: false,
             final_events: &[],
             final_body_path: "",
-            error_events: &[],
+            error_events: &[StreamErrorEventDef {
+                event: "",
+                code_path: "error.metadata.error_type",
+                message_path: "error.message",
+            }],
             retryable_error_codes: &[],
         }),
         ProviderName::Perplexity => Some(&StreamDef {
@@ -623,5 +627,205 @@ pub fn wire_shape_stream_response_model_path(chat_wire_shape: &str) -> &'static 
     match chat_wire_shape {
         "ChatResponsesOpenAI" => "model",
         _ => "",
+    }
+}
+
+/// How a turn-rebuild row writes its source value (TurnRebuildMode).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TurnRebuildMode {
+    SetOnce,
+    AppendString,
+    FinalBody,
+}
+
+/// One row of a wire shape's stream turn-rebuild table (ADR-111): copy one
+/// field of a matching SSE frame into the rebuilt one-shot body. `frame` ""
+/// reads every data frame; `slot_key` "" is no slot; `default` "" is no
+/// default.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct TurnRebuildRow {
+    pub frame: &'static str,
+    pub slot_key: &'static str,
+    pub source: &'static str,
+    pub target: &'static str,
+    pub mode: TurnRebuildMode,
+    pub default: &'static str,
+}
+
+/// The stream turn-rebuild table a chat wire shape declares, or `None` when
+/// its streams are read by the stream locators alone.
+pub fn wire_shape_turn_rebuild(chat_wire_shape: &str) -> Option<&'static [TurnRebuildRow]> {
+    match chat_wire_shape {
+        "ChatOpenAI" => Some(&[
+            TurnRebuildRow {
+                frame: "",
+                slot_key: "",
+                source: "id",
+                target: "id",
+                mode: TurnRebuildMode::SetOnce,
+                default: "",
+            },
+            TurnRebuildRow {
+                frame: "",
+                slot_key: "",
+                source: "model",
+                target: "model",
+                mode: TurnRebuildMode::SetOnce,
+                default: "",
+            },
+            TurnRebuildRow {
+                frame: "",
+                slot_key: "",
+                source: "created",
+                target: "created",
+                mode: TurnRebuildMode::SetOnce,
+                default: "",
+            },
+            TurnRebuildRow {
+                frame: "",
+                slot_key: "",
+                source: "choices[0].delta.role",
+                target: "choices[0].message.role",
+                mode: TurnRebuildMode::SetOnce,
+                default: "",
+            },
+            TurnRebuildRow {
+                frame: "",
+                slot_key: "",
+                source: "choices[0].delta.content",
+                target: "choices[0].message.content",
+                mode: TurnRebuildMode::AppendString,
+                default: "null",
+            },
+            TurnRebuildRow {
+                frame: "",
+                slot_key: "",
+                source: "choices[0].delta.refusal",
+                target: "choices[0].message.refusal",
+                mode: TurnRebuildMode::AppendString,
+                default: "",
+            },
+            TurnRebuildRow {
+                frame: "",
+                slot_key: "",
+                source: "choices[0].delta.reasoning",
+                target: "choices[0].message.reasoning",
+                mode: TurnRebuildMode::AppendString,
+                default: "",
+            },
+            TurnRebuildRow {
+                frame: "",
+                slot_key: "choices[0].delta.reasoning_details[].index",
+                source: "choices[0].delta.reasoning_details[].type",
+                target: "choices[0].message.reasoning_details[].type",
+                mode: TurnRebuildMode::SetOnce,
+                default: "",
+            },
+            TurnRebuildRow {
+                frame: "",
+                slot_key: "choices[0].delta.reasoning_details[].index",
+                source: "choices[0].delta.reasoning_details[].text",
+                target: "choices[0].message.reasoning_details[].text",
+                mode: TurnRebuildMode::AppendString,
+                default: "",
+            },
+            TurnRebuildRow {
+                frame: "",
+                slot_key: "choices[0].delta.reasoning_details[].index",
+                source: "choices[0].delta.reasoning_details[].summary",
+                target: "choices[0].message.reasoning_details[].summary",
+                mode: TurnRebuildMode::AppendString,
+                default: "",
+            },
+            TurnRebuildRow {
+                frame: "",
+                slot_key: "choices[0].delta.reasoning_details[].index",
+                source: "choices[0].delta.reasoning_details[].data",
+                target: "choices[0].message.reasoning_details[].data",
+                mode: TurnRebuildMode::AppendString,
+                default: "",
+            },
+            TurnRebuildRow {
+                frame: "",
+                slot_key: "choices[0].delta.reasoning_details[].index",
+                source: "choices[0].delta.reasoning_details[].signature",
+                target: "choices[0].message.reasoning_details[].signature",
+                mode: TurnRebuildMode::SetOnce,
+                default: "",
+            },
+            TurnRebuildRow {
+                frame: "",
+                slot_key: "choices[0].delta.reasoning_details[].index",
+                source: "choices[0].delta.reasoning_details[].id",
+                target: "choices[0].message.reasoning_details[].id",
+                mode: TurnRebuildMode::SetOnce,
+                default: "",
+            },
+            TurnRebuildRow {
+                frame: "",
+                slot_key: "choices[0].delta.reasoning_details[].index",
+                source: "choices[0].delta.reasoning_details[].format",
+                target: "choices[0].message.reasoning_details[].format",
+                mode: TurnRebuildMode::SetOnce,
+                default: "",
+            },
+            TurnRebuildRow {
+                frame: "",
+                slot_key: "choices[0].delta.reasoning_details[].index",
+                source: "choices[0].delta.reasoning_details[].index",
+                target: "choices[0].message.reasoning_details[].index",
+                mode: TurnRebuildMode::SetOnce,
+                default: "",
+            },
+            TurnRebuildRow {
+                frame: "",
+                slot_key: "choices[0].delta.tool_calls[].index",
+                source: "choices[0].delta.tool_calls[].id",
+                target: "choices[0].message.tool_calls[].id",
+                mode: TurnRebuildMode::SetOnce,
+                default: "",
+            },
+            TurnRebuildRow {
+                frame: "",
+                slot_key: "choices[0].delta.tool_calls[].index",
+                source: "choices[0].delta.tool_calls[].type",
+                target: "choices[0].message.tool_calls[].type",
+                mode: TurnRebuildMode::SetOnce,
+                default: "",
+            },
+            TurnRebuildRow {
+                frame: "",
+                slot_key: "choices[0].delta.tool_calls[].index",
+                source: "choices[0].delta.tool_calls[].function.name",
+                target: "choices[0].message.tool_calls[].function.name",
+                mode: TurnRebuildMode::SetOnce,
+                default: "",
+            },
+            TurnRebuildRow {
+                frame: "",
+                slot_key: "choices[0].delta.tool_calls[].index",
+                source: "choices[0].delta.tool_calls[].function.arguments",
+                target: "choices[0].message.tool_calls[].function.arguments",
+                mode: TurnRebuildMode::AppendString,
+                default: "",
+            },
+            TurnRebuildRow {
+                frame: "",
+                slot_key: "",
+                source: "choices[0].finish_reason",
+                target: "choices[0].finish_reason",
+                mode: TurnRebuildMode::SetOnce,
+                default: "",
+            },
+            TurnRebuildRow {
+                frame: "",
+                slot_key: "",
+                source: "usage",
+                target: "usage",
+                mode: TurnRebuildMode::FinalBody,
+                default: "",
+            },
+        ]),
+        _ => None,
     }
 }
