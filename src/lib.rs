@@ -8,6 +8,7 @@
 //! consumed by the typed-builder terminals.
 
 mod agent;
+mod agent_stream;
 mod batch;
 pub mod builders;
 mod caching;
@@ -40,6 +41,7 @@ mod response;
 mod response_parts;
 mod sigv4;
 mod speech;
+mod sse;
 mod stream;
 mod structs;
 mod telemetry;
@@ -71,9 +73,10 @@ pub mod prelude {
     pub use crate::builders::{BatchHandleExt, TranscriptionHandleExt, VideoHandleExt};
 }
 
+pub use agent_stream::{AgentEvent, AgentStream};
 pub use batch::{wait_batch, BatchPoll};
 pub use builders::transcription::{wait_transcription, TranscriptionPoll};
-pub use error::Error;
+pub use error::{Error, StreamErrorKind};
 pub use image::{ImageData, MediaRef, Part};
 pub use job::{JobFailure, JobFailureCode, JobState, JobStatus};
 pub use middleware::{Event, MiddlewareFn, MiddlewareOp, MiddlewarePhase, MiddlewareVeto};
