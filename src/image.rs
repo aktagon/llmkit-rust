@@ -110,7 +110,10 @@ pub(crate) struct ImageOptions {
     pub quality: Option<String>,
     /// OpenAI gpt-image-* output MIME format (png|webp|jpeg).
     pub output_format: Option<String>,
-    /// OpenAI gpt-image-* background treatment (transparent|opaque|auto).
+    /// Background treatment, in the provider's own spelling: OpenAI
+    /// gpt-image-* takes transparent|opaque|auto; Google generateContent
+    /// takes AUTO|TRANSPARENT|OPAQUE as imageConfig.background (documented
+    /// for gemini-nano-banana-3).
     pub background: Option<String>,
     /// Number of images to generate; wire field `n`. OpenAI + xAI Grok.
     pub count: Option<u32>,
@@ -398,8 +401,9 @@ impl PreparedImage<'_> {
     }
 }
 
-/// Per-request-shape knob validation. Quality/output_format/background are
-/// OpenAI-only on the wire; count (n) is OpenAI + xAI + Recraft; mask rides
+/// Per-request-shape knob validation. Quality/output_format are OpenAI-only
+/// on the wire; background is OpenAI + Google; count (n) is OpenAI + xAI +
+/// Recraft; mask rides
 /// only the OpenAI multipart edits body. Mirrors go/image.go.
 fn validate_image_options(
     provider_name: ProviderName,
@@ -429,12 +433,8 @@ fn validate_image_options(
                 message: format!("not supported by {:?}", provider_name),
             });
         }
-        if options.background.is_some() {
-            return Err(Error::Validation {
-                field: "background".into(),
-                message: format!("not supported by {:?}", provider_name),
-            });
-        }
+        // background is valid for InlineParts (Google); wired in
+        // build_image_body.
         if options.count.is_some() {
             return Err(Error::Validation {
                 field: "count".into(),
@@ -651,6 +651,9 @@ fn build_image_body(parts: &[Part], options: &ImageOptions) -> Value {
     }
     if let Some(size) = &options.image_size {
         image_config.insert("imageSize".into(), Value::String(size.clone()));
+    }
+    if let Some(bg) = &options.background {
+        image_config.insert("background".into(), Value::String(bg.clone()));
     }
     if !image_config.is_empty() {
         generation_config.insert("imageConfig".into(), Value::Object(image_config));
