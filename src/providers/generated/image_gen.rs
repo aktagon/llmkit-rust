@@ -90,6 +90,17 @@ static GOOGLE_IMAGE_MODELS: &[ImageModelDef] = &[
         max_input_images: 0,
         supports_image_input: Some(true),
     },
+    ImageModelDef {
+        model_id: "gemini-nano-banana-3",
+        label: "Nano Banana 3",
+        aspect_ratios: &[
+            "16:9", "1:1", "1:4", "1:8", "21:9", "2:3", "3:2", "3:4", "4:1", "4:3", "4:5", "5:4",
+            "8:1", "9:16",
+        ],
+        image_sizes: &["1K", "2K", "4K", "8K"],
+        max_input_images: 0,
+        supports_image_input: Some(true),
+    },
 ];
 
 static GOOGLE_IMAGE_GEN: ImageGenDef = ImageGenDef {

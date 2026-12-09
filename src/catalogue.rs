@@ -156,6 +156,15 @@ pub(crate) static COMPILED_IN_MODELS: &[CompiledModelDef] = &[
         max_output: 32768,
     },
     CompiledModelDef {
+        id: "gemini-nano-banana-3",
+        provider: ProviderName::Google,
+        capabilities: &[Capability::ImageGeneration],
+        display_name: "Nano Banana 3",
+        description: "Gemini Nano Banana 3",
+        context_window: 131072,
+        max_output: 65536,
+    },
+    CompiledModelDef {
         id: "gpt-4o",
         provider: ProviderName::OpenAI,
         capabilities: &[Capability::ChatCompletion, Capability::ToolCalling],
