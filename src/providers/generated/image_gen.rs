@@ -225,6 +225,22 @@ static OPENAI_IMAGE_MODELS: &[ImageModelDef] = &[
         max_input_images: 0,
         supports_image_input: Some(true),
     },
+    ImageModelDef {
+        model_id: "gpt-image-2.6-flare",
+        label: "GPT Image 2.6 Flare",
+        aspect_ratios: &[],
+        image_sizes: &[],
+        max_input_images: 0,
+        supports_image_input: Some(true),
+    },
+    ImageModelDef {
+        model_id: "gpt-image-2.6-sunburst",
+        label: "GPT Image 2.6 Sunburst",
+        aspect_ratios: &[],
+        image_sizes: &[],
+        max_input_images: 0,
+        supports_image_input: Some(true),
+    },
 ];
 
 static OPENAI_IMAGE_GEN: ImageGenDef = ImageGenDef {
