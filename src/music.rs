@@ -395,8 +395,8 @@ fn join_lyrics_text(parts: &[Part]) -> String {
 }
 
 /// Substitute the per-call model into the provider's endpoint template
-/// (Gemini reuses the main generateContent endpoint). The key goes in the
-/// URL only where the endpoint has an `{apiKey}` template.
+/// (Gemini reuses the main generateContent endpoint). The key never enters
+/// the URL.
 fn build_music_url(
     provider: &Provider,
     cfg: &crate::ProviderSpec,
@@ -413,7 +413,6 @@ fn build_music_url(
         mg_cfg.gen_endpoint.to_string()
     };
     endpoint = endpoint.replace("{model}", model);
-    endpoint = endpoint.replace("{apiKey}", &provider.api_key);
     format!("{base}{endpoint}")
 }
 

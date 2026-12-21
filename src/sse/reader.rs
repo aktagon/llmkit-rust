@@ -548,8 +548,7 @@ fn build_stream_url(
         }
     }
 
-    let mut endpoint = stream.endpoint.replace("{model}", model);
-    endpoint = endpoint.replace("{apiKey}", &provider.api_key);
+    let endpoint = stream.endpoint.replace("{model}", model);
 
     format!("{base}{endpoint}")
 }

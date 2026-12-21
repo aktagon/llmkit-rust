@@ -680,8 +680,7 @@ fn build_image_url(provider: &Provider, cfg: &crate::ProviderSpec, model: &str) 
         .base_url_override()
         .map(str::to_string)
         .unwrap_or_else(|| cfg.base_url.to_string());
-    let mut endpoint = cfg.endpoint.replace("{model}", model);
-    endpoint = endpoint.replace("{apiKey}", &provider.api_key);
+    let endpoint = cfg.endpoint.replace("{model}", model);
     format!("{base}{endpoint}")
 }
 
