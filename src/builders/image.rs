@@ -32,6 +32,7 @@ fn image_inputs(b: &Image, msg: impl Into<String>) -> (Provider, ImageRequest, I
         base_url: b.client.provider.base_url.clone(),
         headers: b.client.provider.headers.clone(),
         timeout: b.client.provider.timeout,
+        http_client: b.client.provider.http_client.clone(),
     };
 
     let mut request = ImageRequest {

@@ -69,6 +69,7 @@ pub(crate) async fn transcription_submit(
         base_url: b.client.provider.base_url.clone(),
         headers: b.client.provider.headers.clone(),
         timeout: b.client.provider.timeout,
+        http_client: b.client.provider.http_client.clone(),
     };
     submit_transcription(&provider, audio_parts, &b.middleware).await
 }
@@ -137,7 +138,7 @@ pub async fn submit_transcription(
         let audio_url = if let Some(raw) = bytes {
             let (status, body) = post_octet_stream(
                 &format!("{base}{}", tc_cfg.upload_endpoint),
-                provider.timeout,
+                &provider.transport(),
                 raw,
                 &headers,
             )
@@ -166,7 +167,7 @@ pub async fn submit_transcription(
 
         let (status, body) = post_json(
             &format!("{base}{}", tc_cfg.submit_endpoint),
-            provider.timeout,
+            &provider.transport(),
             json!({ "audio_url": audio_url }),
             &headers,
         )
@@ -244,7 +245,7 @@ struct TranscriptionAdapter {
     lc: LifecycleConfig,
     headers: Vec<(String, String)>,
     poll_url: String,
-    timeout: std::time::Duration,
+    transport: crate::http::Transport,
     tc_cfg: &'static TranscriptionDef,
 }
 
@@ -256,7 +257,7 @@ impl JobAdapter for TranscriptionAdapter {
     }
 
     async fn poll(&self) -> Result<PollBody, Error> {
-        let (status, body) = get_text(&self.poll_url, self.timeout, &self.headers).await?;
+        let (status, body) = get_text(&self.poll_url, &self.transport, &self.headers).await?;
         if !status.is_success() {
             return Err(Error::Api {
                 hint: None,
@@ -312,7 +313,7 @@ fn new_transcription_adapter(handle: &TranscriptionHandle) -> Result<Transcripti
         lc,
         headers,
         poll_url,
-        timeout: provider.timeout,
+        transport: provider.transport(),
         tc_cfg,
     })
 }
@@ -328,6 +329,7 @@ pub(crate) async fn transcription_transcribe(
         base_url: b.client.provider.base_url.clone(),
         headers: b.client.provider.headers.clone(),
         timeout: b.client.provider.timeout,
+        http_client: b.client.provider.http_client.clone(),
     };
     let model = b.model.clone().unwrap_or_default();
     transcribe_sync(&provider, &model, audio_parts, &b.middleware).await
@@ -399,7 +401,7 @@ pub async fn transcribe_sync(
     let result = (async {
         let (status, body) = post_multipart(
             &format!("{base}{}", tc_cfg.submit_endpoint),
-            provider.timeout,
+            &provider.transport(),
             form,
             &headers,
         )
@@ -674,11 +676,11 @@ fn lookup_handle_field(raw: &Value, path: &str) -> String {
 /// applied and content-type forced to octet-stream).
 async fn post_octet_stream(
     url: &str,
-    timeout: std::time::Duration,
+    transport: &crate::http::Transport,
     body: Vec<u8>,
     headers: &[(String, String)],
 ) -> Result<(reqwest::StatusCode, String), Error> {
-    let client = crate::http::client_for(timeout)?;
+    let client = transport.client()?;
     let request = crate::http::with_headers(
         client
             .post(url)
@@ -686,5 +688,5 @@ async fn post_octet_stream(
             .body(body),
         headers,
     );
-    crate::http::text_reply(timeout, request.send()).await
+    crate::http::text_reply(transport, request.send()).await
 }

@@ -153,7 +153,7 @@ async fn apply_resource_caching(
     let headers = crate::request::send_headers(provider, config, &[]);
     let outcome: Result<String, Error> = (async {
         let (status, response_body) =
-            post_json(&create_url, provider.timeout, create_body, &headers).await?;
+            post_json(&create_url, &provider.transport(), create_body, &headers).await?;
         if !status.is_success() {
             return Err(crate::response::parse_api_error(
                 provider,

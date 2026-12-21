@@ -1,10 +1,64 @@
 use std::collections::HashMap;
 use std::future::Future;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use crate::error::Error;
 use crate::json_text::write_json;
+use crate::types::Provider;
+
+/// An HTTP client the caller supplies, set with
+/// [`Client::http_client`](crate::builders::Client::http_client) or on
+/// [`Provider::http_client`].
+///
+/// It holds a `reqwest::Client`. Build that with [`crate::reqwest`], the
+/// version of reqwest llmkit uses:
+///
+/// ```no_run
+/// # fn main() -> Result<(), Box<dyn std::error::Error>> {
+/// use llmkit::{reqwest, HttpClient};
+///
+/// let proxy = reqwest::Proxy::all("http://proxy.example.com:8080")?;
+/// let http = HttpClient::new(reqwest::Client::builder().proxy(proxy).build()?);
+/// let client = llmkit::builders::openai("sk-proj-...").http_client(http);
+/// # let _ = client;
+/// # Ok(())
+/// # }
+/// ```
+///
+/// Every provider request of that client goes through it, and so does every
+/// request of a batch, video or transcription handle the client returns. The
+/// client owns the proxy, certificates, mutual TLS and the redirect policy,
+/// including which headers it sends to the host a redirect names. The llmkit
+/// timeout still applies. A timeout set on the `reqwest::Client` applies as
+/// well, and the shorter one ends the request.
+///
+/// Clones share one client. Two values are equal when they hold the same
+/// instance, so a `Provider` compares equal to its clone. A handle rebuilt
+/// from a saved job id uses the client llmkit builds, unless its `Provider`
+/// is given a client again.
+#[derive(Clone)]
+pub struct HttpClient(Arc<reqwest::Client>);
+
+impl HttpClient {
+    /// Wraps the caller's `reqwest::Client`.
+    pub fn new(client: reqwest::Client) -> Self {
+        HttpClient(Arc::new(client))
+    }
+}
+
+impl PartialEq for HttpClient {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+/// Prints no part of the client: its default headers can hold a secret.
+impl std::fmt::Debug for HttpClient {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HttpClient").finish_non_exhaustive()
+    }
+}
 
 /// The `reqwest::Client` for a given idle timeout (BUG-062): one connection
 /// pool and one TLS configuration per distinct timeout value, built once and
@@ -17,7 +71,7 @@ use crate::json_text::write_json;
 /// `Error::Timeout`. `Duration::ZERO` disables it.
 ///
 /// Native builds use reqwest's `read_timeout`. reqwest's wasm32 client has no
-/// `read_timeout`, so on wasm32 [`within`] races each wait against
+/// `read_timeout`, so on wasm32 [`Transport::within`] races each wait against
 /// `crate::clock::sleep` (BUG-113).
 pub(crate) fn client_for(timeout: Duration) -> Result<reqwest::Client, Error> {
     static CLIENTS: OnceLock<Mutex<HashMap<Duration, reqwest::Client>>> = OnceLock::new();
@@ -41,55 +95,84 @@ pub(crate) fn client_for(timeout: Duration) -> Result<reqwest::Client, Error> {
     Ok(client)
 }
 
-/// Awaits `work`: sending a request, or reading the next body chunk.
-///
-/// Native builds: reqwest's `read_timeout` already bounds every read, so this
-/// only awaits `work`.
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) async fn within<T>(
-    _timeout: Duration,
-    work: impl Future<Output = Result<T, reqwest::Error>>,
-) -> Result<T, Error> {
-    Ok(work.await?)
+/// How one provider request is sent: the HTTP client and the idle timeout.
+/// Every send helper takes one, built by [`Provider::transport`], so a job
+/// handle that polls from its stored `Provider` uses the same client as the
+/// call that returned it (ADR-112).
+#[derive(Clone, Debug)]
+pub(crate) struct Transport {
+    supplied: Option<HttpClient>,
+    timeout: Duration,
 }
 
-/// Awaits `work`: sending a request, or reading the next body chunk.
-///
-/// wasm32: fails with `Error::Timeout` when `work` takes longer than
-/// `timeout`. A Cloudflare Worker sets no time limit on a subrequest.
-/// Without this, a silent provider would hold the request open without end.
-///
-/// On expiry `work` is dropped. A dropped send drops reqwest's `AbortGuard`,
-/// which aborts the fetch. A body read only borrows the [`Body`], so that
-/// fetch aborts when the caller drops the `Body`. Every caller does so by
-/// returning the error.
-#[cfg(target_arch = "wasm32")]
-pub(crate) async fn within<T>(
-    timeout: Duration,
-    work: impl Future<Output = Result<T, reqwest::Error>>,
-) -> Result<T, Error> {
-    use std::task::Poll;
-    if timeout.is_zero() {
-        return Ok(work.await?);
+impl Provider {
+    /// The client and idle timeout for this provider's requests.
+    pub(crate) fn transport(&self) -> Transport {
+        Transport {
+            supplied: self.http_client.clone(),
+            timeout: self.timeout,
+        }
     }
-    let mut work = std::pin::pin!(work);
-    let mut timer = std::pin::pin!(crate::clock::sleep(timeout));
-    std::future::poll_fn(|cx| {
-        if let Poll::Ready(result) = work.as_mut().poll(cx) {
-            return Poll::Ready(result.map_err(Error::from));
+}
+
+impl Transport {
+    /// The caller's client when one is set, else the client llmkit builds
+    /// for this timeout ([`client_for`]).
+    pub(crate) fn client(&self) -> Result<reqwest::Client, Error> {
+        match &self.supplied {
+            Some(client) => Ok(client.0.as_ref().clone()),
+            None => client_for(self.timeout),
         }
-        match timer.as_mut().poll(cx) {
-            Poll::Ready(Ok(())) => Poll::Ready(Err(Error::Timeout)),
-            Poll::Ready(Err(cause)) => Poll::Ready(Err(cause)),
-            Poll::Pending => Poll::Pending,
+    }
+
+    /// True when llmkit's own timer bounds each wait. A client llmkit builds
+    /// for a native target carries `read_timeout`, so it needs none. A
+    /// caller's client cannot be given one, and reqwest's wasm32 client has
+    /// none.
+    fn own_timer(&self) -> bool {
+        cfg!(target_arch = "wasm32") || self.supplied.is_some()
+    }
+
+    /// Awaits `work`: sending a request, or reading the next body chunk.
+    ///
+    /// With llmkit's own timer ([`Transport::own_timer`]) it fails with
+    /// `Error::Timeout` when `work` takes longer than the timeout. A
+    /// Cloudflare Worker sets no time limit on a subrequest, and a caller's
+    /// client may set none. Without this, a silent provider would hold the
+    /// request open without end. Otherwise reqwest's `read_timeout` already
+    /// bounds every read, so this only awaits `work`.
+    ///
+    /// On expiry `work` is dropped. A dropped send cancels the request. A
+    /// body read only borrows the [`Body`], so the request is cancelled when
+    /// the caller drops the `Body`. Every caller does so by returning the
+    /// error.
+    pub(crate) async fn within<T>(
+        &self,
+        work: impl Future<Output = Result<T, reqwest::Error>>,
+    ) -> Result<T, Error> {
+        use std::task::Poll;
+        if self.timeout.is_zero() || !self.own_timer() {
+            return Ok(work.await?);
         }
-    })
-    .await
+        let mut work = std::pin::pin!(work);
+        let mut timer = std::pin::pin!(crate::clock::sleep(self.timeout));
+        std::future::poll_fn(|cx| {
+            if let Poll::Ready(result) = work.as_mut().poll(cx) {
+                return Poll::Ready(result.map_err(Error::from));
+            }
+            match timer.as_mut().poll(cx) {
+                Poll::Ready(Ok(())) => Poll::Ready(Err(Error::Timeout)),
+                Poll::Ready(Err(cause)) => Poll::Ready(Err(cause)),
+                Poll::Pending => Poll::Pending,
+            }
+        })
+        .await
+    }
 }
 
 /// A response body read chunk by chunk, each read under the idle timeout.
 pub(crate) struct Body {
-    timeout: Duration,
+    transport: Transport,
     #[cfg(not(target_arch = "wasm32"))]
     response: reqwest::Response,
     #[cfg(target_arch = "wasm32")]
@@ -97,15 +180,19 @@ pub(crate) struct Body {
 }
 
 impl Body {
-    pub(crate) fn new(response: reqwest::Response, timeout: Duration) -> Self {
+    pub(crate) fn new(response: reqwest::Response, transport: &Transport) -> Self {
+        let transport = transport.clone();
         #[cfg(not(target_arch = "wasm32"))]
-        return Body { timeout, response };
+        return Body {
+            transport,
+            response,
+        };
         #[cfg(target_arch = "wasm32")]
         {
             use futures_util::StreamExt;
             let chunks = response.bytes_stream().map(|chunk| chunk.map(Vec::from));
             Body {
-                timeout,
+                transport,
                 chunks: Box::pin(chunks),
             }
         }
@@ -114,53 +201,24 @@ impl Body {
     /// The next chunk, or `None` at the end of the body.
     pub(crate) async fn next_chunk(&mut self) -> Result<Option<Vec<u8>>, Error> {
         #[cfg(not(target_arch = "wasm32"))]
-        return Ok(within(self.timeout, self.response.chunk())
+        return Ok(self
+            .transport
+            .within(self.response.chunk())
             .await?
             .map(Vec::from));
         #[cfg(target_arch = "wasm32")]
         {
             use futures_util::StreamExt;
-            within(self.timeout, async { self.chunks.next().await.transpose() }).await
+            self.transport
+                .within(async { self.chunks.next().await.transpose() })
+                .await
         }
     }
-}
 
-/// The whole body as text. Native builds decode it by the response charset,
-/// as reqwest does. wasm32 reads it chunk by chunk under the idle timeout.
-/// It decodes like the browser's `Response.text()`: UTF-8, invalid bytes as
-/// U+FFFD, and a leading byte order mark removed.
-pub(crate) async fn read_text(
-    response: reqwest::Response,
-    timeout: Duration,
-) -> Result<String, Error> {
-    #[cfg(not(target_arch = "wasm32"))]
-    return within(timeout, response.text()).await;
-    #[cfg(target_arch = "wasm32")]
-    {
-        let bytes = read_bytes(response, timeout).await?;
-        let text = String::from_utf8(bytes)
-            .unwrap_or_else(|invalid| String::from_utf8_lossy(invalid.as_bytes()).into_owned());
-        Ok(match text.strip_prefix('\u{FEFF}') {
-            Some(rest) => rest.to_owned(),
-            None => text,
-        })
-    }
-}
-
-/// The whole body as bytes. Native builds read it in one call, which
-/// reqwest's `read_timeout` bounds. wasm32 reads it chunk by chunk under the
-/// idle timeout.
-pub(crate) async fn read_bytes(
-    response: reqwest::Response,
-    timeout: Duration,
-) -> Result<Vec<u8>, Error> {
-    #[cfg(not(target_arch = "wasm32"))]
-    return within(timeout, response.bytes()).await.map(Vec::from);
-    #[cfg(target_arch = "wasm32")]
-    {
-        let mut body = Body::new(response, timeout);
+    /// The rest of the body, read chunk by chunk.
+    async fn into_bytes(mut self) -> Result<Vec<u8>, Error> {
         let mut bytes = Vec::new();
-        while let Some(chunk) = body.next_chunk().await? {
+        while let Some(chunk) = self.next_chunk().await? {
             if bytes.is_empty() {
                 bytes = chunk;
             } else {
@@ -171,24 +229,77 @@ pub(crate) async fn read_bytes(
     }
 }
 
+/// The whole body as text.
+///
+/// A native build with the client llmkit builds reads it in one call, which
+/// reqwest's `read_timeout` bounds, and decodes it as reqwest does. With a
+/// caller's client it reads chunk by chunk under the idle timeout and decodes
+/// as UTF-8, invalid bytes as U+FFFD: what reqwest's `text` does in llmkit's
+/// own build of it.
+///
+/// wasm32 reads chunk by chunk under the idle timeout. It decodes like the
+/// browser's `Response.text()`: UTF-8, invalid bytes as U+FFFD, and a leading
+/// byte order mark removed.
+pub(crate) async fn read_text(
+    response: reqwest::Response,
+    transport: &Transport,
+) -> Result<String, Error> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        if !transport.own_timer() {
+            return transport.within(response.text()).await;
+        }
+        let bytes = Body::new(response, transport).into_bytes().await?;
+        Ok(lossy_utf8(bytes))
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let text = lossy_utf8(read_bytes(response, transport).await?);
+        Ok(match text.strip_prefix('\u{FEFF}') {
+            Some(rest) => rest.to_owned(),
+            None => text,
+        })
+    }
+}
+
+/// `bytes` as UTF-8 text, invalid bytes as U+FFFD. Valid text is not copied.
+fn lossy_utf8(bytes: Vec<u8>) -> String {
+    String::from_utf8(bytes)
+        .unwrap_or_else(|invalid| String::from_utf8_lossy(invalid.as_bytes()).into_owned())
+}
+
+/// The whole body as bytes. A native build with the client llmkit builds
+/// reads it in one call, which reqwest's `read_timeout` bounds. A caller's
+/// client, and wasm32, read it chunk by chunk under the idle timeout.
+pub(crate) async fn read_bytes(
+    response: reqwest::Response,
+    transport: &Transport,
+) -> Result<Vec<u8>, Error> {
+    #[cfg(not(target_arch = "wasm32"))]
+    if !transport.own_timer() {
+        return transport.within(response.bytes()).await.map(Vec::from);
+    }
+    Body::new(response, transport).into_bytes().await
+}
+
 /// Sends a request and reads its reply as text, both under the idle timeout.
 pub(crate) async fn text_reply(
-    timeout: Duration,
+    transport: &Transport,
     send: impl Future<Output = Result<reqwest::Response, reqwest::Error>>,
 ) -> Result<(reqwest::StatusCode, String), Error> {
-    let response = within(timeout, send).await?;
+    let response = transport.within(send).await?;
     let status = response.status();
-    Ok((status, read_text(response, timeout).await?))
+    Ok((status, read_text(response, transport).await?))
 }
 
 /// Sends a request and reads its reply as bytes, both under the idle timeout.
 async fn bytes_reply(
-    timeout: Duration,
+    transport: &Transport,
     send: impl Future<Output = Result<reqwest::Response, reqwest::Error>>,
 ) -> Result<(reqwest::StatusCode, Vec<u8>), Error> {
-    let response = within(timeout, send).await?;
+    let response = transport.within(send).await?;
     let status = response.status();
-    Ok((status, read_bytes(response, timeout).await?))
+    Ok((status, read_bytes(response, transport).await?))
 }
 
 /// Apply caller custom headers (Client::add_header, ADR-052) to an
@@ -230,11 +341,11 @@ pub(crate) fn with_headers(
 
 pub async fn post_json(
     url: &str,
-    timeout: Duration,
+    transport: &Transport,
     body: serde_json::Value,
     headers: &[(String, String)],
 ) -> Result<(reqwest::StatusCode, String), Error> {
-    post_json_text(url, timeout, write_json(&body)?, headers).await
+    post_json_text(url, transport, write_json(&body)?, headers).await
 }
 
 /// POSTs an already-written JSON body as given. The media terminals write
@@ -242,13 +353,13 @@ pub async fn post_json(
 /// sent (ADR-106 PRV-002).
 pub(crate) async fn post_json_text(
     url: &str,
-    timeout: Duration,
+    transport: &Transport,
     body: String,
     headers: &[(String, String)],
 ) -> Result<(reqwest::StatusCode, String), Error> {
-    let client = client_for(timeout)?;
+    let client = transport.client()?;
     let request = with_headers(json_post_text(&client, url, body), headers);
-    text_reply(timeout, request.send()).await
+    text_reply(transport, request.send()).await
 }
 
 /// A POST of `body` as JSON, written by [`write_json`], the one body writer
@@ -273,12 +384,12 @@ fn json_post_text(client: &reqwest::Client, url: &str, body: String) -> reqwest:
 /// operation `:cancel` requires.
 pub(crate) async fn post_empty(
     url: &str,
-    timeout: Duration,
+    transport: &Transport,
     headers: &[(String, String)],
 ) -> Result<(reqwest::StatusCode, String), Error> {
-    let client = client_for(timeout)?;
+    let client = transport.client()?;
     let request = with_headers(client.post(url), headers);
-    text_reply(timeout, request.send()).await
+    text_reply(transport, request.send()).await
 }
 
 /// POST a JSON body and return the raw response bytes (not text). Used by wire
@@ -287,13 +398,13 @@ pub(crate) async fn post_empty(
 /// `body` is JSON text that [`write_json`] already wrote.
 pub(crate) async fn post_json_bytes(
     url: &str,
-    timeout: Duration,
+    transport: &Transport,
     body: String,
     headers: &[(String, String)],
 ) -> Result<(reqwest::StatusCode, Vec<u8>), Error> {
-    let client = client_for(timeout)?;
+    let client = transport.client()?;
     let request = with_headers(json_post_text(&client, url, body), headers);
-    bytes_reply(timeout, request.send()).await
+    bytes_reply(transport, request.send()).await
 }
 
 /// The AWS SigV4 signing inputs. Every signed request needs all five.
@@ -307,23 +418,23 @@ pub(crate) struct SigV4Credentials<'a> {
 
 pub(crate) async fn post_json_sigv4(
     url: &str,
-    timeout: Duration,
+    transport: &Transport,
     body: serde_json::Value,
     creds: &SigV4Credentials<'_>,
     custom_headers: &[(String, String)],
 ) -> Result<(reqwest::StatusCode, String), Error> {
-    post_json_sigv4_text(url, timeout, write_json(&body)?, creds, custom_headers).await
+    post_json_sigv4_text(url, transport, write_json(&body)?, creds, custom_headers).await
 }
 
 /// [`post_json_sigv4`] for JSON text that [`write_json`] already wrote.
 pub(crate) async fn post_json_sigv4_text(
     url: &str,
-    timeout: Duration,
+    transport: &Transport,
     body: String,
     creds: &SigV4Credentials<'_>,
     custom_headers: &[(String, String)],
 ) -> Result<(reqwest::StatusCode, String), Error> {
-    let client = client_for(timeout)?;
+    let client = transport.client()?;
     let body_bytes = body.into_bytes();
     let mut request = client
         .post(url)
@@ -340,7 +451,7 @@ pub(crate) async fn post_json_sigv4_text(
         creds.service,
     );
     apply_unsigned_headers(&mut request, custom_headers);
-    text_reply(timeout, client.execute(request)).await
+    text_reply(transport, client.execute(request)).await
 }
 
 /// SigV4-signed GET with an empty body (Bedrock async-invoke poll).
@@ -350,11 +461,11 @@ pub(crate) async fn post_json_sigv4_text(
 /// wire path.
 pub(crate) async fn get_text_sigv4(
     url: &str,
-    timeout: Duration,
+    transport: &Transport,
     creds: &SigV4Credentials<'_>,
     custom_headers: &[(String, String)],
 ) -> Result<(reqwest::StatusCode, String), Error> {
-    let client = client_for(timeout)?;
+    let client = transport.client()?;
     let mut request = client.get(url).build()?;
     crate::sigv4::sign_request(
         &mut request,
@@ -366,17 +477,17 @@ pub(crate) async fn get_text_sigv4(
         creds.service,
     );
     apply_unsigned_headers(&mut request, custom_headers);
-    text_reply(timeout, client.execute(request)).await
+    text_reply(transport, client.execute(request)).await
 }
 
 pub async fn get_text(
     url: &str,
-    timeout: Duration,
+    transport: &Transport,
     headers: &[(String, String)],
 ) -> Result<(reqwest::StatusCode, String), Error> {
-    let client = client_for(timeout)?;
+    let client = transport.client()?;
     let request = with_headers(client.get(url), headers);
-    text_reply(timeout, request.send()).await
+    text_reply(transport, request.send()).await
 }
 
 /// DELETE with no body, as the Gemini Omni stored-job delete requires
@@ -384,31 +495,31 @@ pub async fn get_text(
 /// strips the URL, so a secret in a URL never prints (VULN-001).
 pub(crate) async fn delete_text(
     url: &str,
-    timeout: Duration,
+    transport: &Transport,
     headers: &[(String, String)],
 ) -> Result<(reqwest::StatusCode, String), Error> {
-    let client = client_for(timeout)?;
+    let client = transport.client()?;
     let request = with_headers(client.delete(url), headers);
-    text_reply(timeout, request.send()).await
+    text_reply(transport, request.send()).await
 }
 
 pub async fn get_bytes(
     url: &str,
-    timeout: Duration,
+    transport: &Transport,
     headers: &[(String, String)],
 ) -> Result<(reqwest::StatusCode, Vec<u8>), Error> {
-    let client = client_for(timeout)?;
+    let client = transport.client()?;
     let request = with_headers(client.get(url), headers);
-    bytes_reply(timeout, request.send()).await
+    bytes_reply(transport, request.send()).await
 }
 
 pub async fn post_multipart(
     url: &str,
-    timeout: Duration,
+    transport: &Transport,
     form: reqwest::multipart::Form,
     headers: &[(String, String)],
 ) -> Result<(reqwest::StatusCode, String), Error> {
-    let client = client_for(timeout)?;
+    let client = transport.client()?;
     let request = with_headers(client.post(url).multipart(form), headers);
-    text_reply(timeout, request.send()).await
+    text_reply(transport, request.send()).await
 }

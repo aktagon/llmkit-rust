@@ -96,6 +96,7 @@ pub(crate) async fn catalogue_run_live(models: &Models) -> LiveResult {
             base_url: None,
             headers: std::collections::HashMap::new(),
             timeout: crate::builders::DEFAULT_TIMEOUT,
+            http_client: None,
         };
         match models.provider(target).list().await {
             Ok(ms) => all.extend(ms),
@@ -267,6 +268,7 @@ fn effective_provider(scoped: &ScopedModels) -> Provider {
         base_url: scoped.client.provider.base_url.clone(),
         headers: scoped.client.provider.headers.clone(),
         timeout: scoped.client.provider.timeout,
+        http_client: scoped.client.provider.http_client.clone(),
     }
 }
 
@@ -351,7 +353,7 @@ async fn fetch_catalogue_url(
     url: &str,
 ) -> Result<String, CatalogueError> {
     let headers = build_catalogue_headers(provider, pcfg);
-    let (status, text) = get_text(url, provider.timeout, &headers)
+    let (status, text) = get_text(url, &provider.transport(), &headers)
         .await
         .map_err(|err| CatalogueError::Unavailable(err.to_string()))?;
     if status.is_success() {
@@ -739,6 +741,7 @@ fn provider_name_slug(name: ProviderName) -> &'static str {
 //
 // (make check excludes Rust).
 // Tests may compare against serde_json; clippy.toml refuses it in library code.
+
 
 
 

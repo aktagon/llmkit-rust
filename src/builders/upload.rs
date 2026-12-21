@@ -47,6 +47,7 @@ pub(crate) async fn upload_run(b: Upload) -> Result<File, Error> {
         base_url: b.client.provider.base_url.clone(),
         headers: b.client.provider.headers.clone(),
         timeout: b.client.provider.timeout,
+        http_client: b.client.provider.http_client.clone(),
     };
 
     if has_bytes {

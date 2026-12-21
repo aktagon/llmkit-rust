@@ -105,7 +105,7 @@ pub async fn generate_music(
     let result = (async {
         let wire = prepared.wire_request()?;
         let (status, response_body) =
-            post_json_text(&wire.url, provider.timeout, wire.body, &wire.headers).await?;
+            post_json_text(&wire.url, &provider.transport(), wire.body, &wire.headers).await?;
         if !status.is_success() {
             return Err(Error::Api {
                 hint: None,
@@ -601,6 +601,7 @@ fn hex_nibble(c: u8) -> Option<u8> {
         _ => None,
     }
 }
+
 
 
 

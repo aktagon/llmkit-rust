@@ -67,7 +67,7 @@ pub async fn generate_speech(
         // the response body must not be lossily UTF-8 decoded before the
         // encoding fork.
         let (status, response_bytes) =
-            post_json_bytes(&wire.url, provider.timeout, wire.body, &wire.headers).await?;
+            post_json_bytes(&wire.url, &provider.transport(), wire.body, &wire.headers).await?;
         if !status.is_success() {
             return Err(Error::Api {
                 hint: None,
