@@ -15,7 +15,7 @@ pub enum Error {
     #[error("unsupported: {0}")]
     Unsupported(String),
     /// The URL is stripped before storage (`reqwest::Error::without_url`) —
-    /// for `QueryParamKey` auth (e.g. Google), the request URL carries the
+    /// for `QueryParamKey` auth, the request URL carries the
     /// API key as `?key=<secret>`, and `reqwest::Error`'s `Display` embeds
     /// the full URL. Every `?`-propagated transport error in `http.rs`
     /// goes through this `From` impl (below), not `#[from]`, precisely so

@@ -319,8 +319,8 @@ fn list_page_url(
 
 // Splices the pagination cursor into the URL using the cursor query-param
 // name carried by the generated CatalogueConfig (ADR-067 Fix A). Applied to
-// the FULL URL after any QueryParamKey `?key=` is spliced in, so a
-// query-param-auth provider assembles `?key=...&cursor=...` in the same order
+// the FULL URL after a query-param provider's key is spliced in, so such a
+// provider assembles `?<key param>=...&cursor=...` in the same order
 // as Go/Python (CR-003 cross-SDK catalogue-URL byte-parity). An empty cursor
 // or an empty cursor_param (PaginationNone) leaves the URL unchanged.
 fn append_cursor(raw_url: &str, cursor_param: &str, cursor: &str) -> String {

@@ -194,9 +194,8 @@ impl PreparedSpeech<'_> {
         } else {
             format!("{base_url}{endpoint}")
         };
-        // Query-param-key providers (Google) carry the key in the URL, as on
-        // every other Google call; Error's From<reqwest::Error> drops the URL
-        // (VULN-001).
+        // A query-param provider carries the key in the URL; Error's
+        // From<reqwest::Error> drops the URL (VULN-001).
         if matches!(crate::auth_scheme(provider.name), AuthScheme::QueryParamKey) {
             let separator = if url.contains('?') { "&" } else { "?" };
             url.push_str(separator);
