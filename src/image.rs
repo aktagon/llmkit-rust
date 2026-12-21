@@ -31,7 +31,6 @@ use crate::structs::ImageResponse;
 pub use crate::structs::MediaRef;
 use crate::structs::SafetySetting;
 use crate::types::{Provider, Usage};
-use crate::AuthScheme;
 
 // Part is declared in rust/src/structs.rs (ADR-100 MSG-005). Its
 // constructors stay here, beside the runtime that consumes them.
@@ -683,13 +682,6 @@ fn build_image_url(provider: &Provider, cfg: &crate::ProviderSpec, model: &str) 
         .unwrap_or_else(|| cfg.base_url.to_string());
     let mut endpoint = cfg.endpoint.replace("{model}", model);
     endpoint = endpoint.replace("{apiKey}", &provider.api_key);
-    if matches!(crate::auth_scheme(provider.name), AuthScheme::QueryParamKey) {
-        let separator = if endpoint.contains('?') { "&" } else { "?" };
-        endpoint.push_str(separator);
-        endpoint.push_str(cfg.auth_query_param);
-        endpoint.push('=');
-        endpoint.push_str(&provider.api_key);
-    }
     format!("{base}{endpoint}")
 }
 

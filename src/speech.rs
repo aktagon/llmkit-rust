@@ -19,7 +19,6 @@ use crate::model_lookup::{
     catalogue_hint, fallback_mime, lookup_model, stated_false_blocks, with_hint,
 };
 use crate::providers::generated::providers::provider_config;
-use crate::providers::generated::request::AuthScheme;
 use crate::providers::generated::speech_gen::{speech_gen_config, SpeechGenDef, SpeechModelDef};
 use crate::request::build_auth_headers;
 use crate::structs::{AudioData, SpeechResponse};
@@ -192,20 +191,11 @@ impl PreparedSpeech<'_> {
         } else {
             sg_cfg.gen_endpoint
         };
-        let mut url = if endpoint.starts_with("http") {
+        let url = if endpoint.starts_with("http") {
             endpoint.to_string()
         } else {
             format!("{base_url}{endpoint}")
         };
-        // A query-param provider carries the key in the URL; Error's
-        // From<reqwest::Error> drops the URL (VULN-001).
-        if matches!(crate::auth_scheme(provider.name), AuthScheme::QueryParamKey) {
-            let separator = if url.contains('?') { "&" } else { "?" };
-            url.push_str(separator);
-            url.push_str(cfg.auth_query_param);
-            url.push('=');
-            url.push_str(&provider.api_key);
-        }
 
         let body = write_json(&build_speech_body(sg_cfg, self.request)?)?;
         Ok(SpeechWireRequest { url, headers, body })

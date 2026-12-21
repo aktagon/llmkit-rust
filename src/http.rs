@@ -381,7 +381,7 @@ pub async fn get_text(
 
 /// DELETE with no body, as the Gemini Omni stored-job delete requires
 /// (HANDOFF-109). Transport errors go through `From<reqwest::Error>`, which
-/// strips the URL, so a `?key=` URL never prints (VULN-001).
+/// strips the URL, so a secret in a URL never prints (VULN-001).
 pub(crate) async fn delete_text(
     url: &str,
     timeout: Duration,
