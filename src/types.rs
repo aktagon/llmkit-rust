@@ -83,6 +83,16 @@ impl Provider {
         self.base_url = Some(base_url.into());
         self
     }
+
+    /// The caller's base URL override as request URLs use it: without
+    /// trailing slashes, so joining it to an endpoint that starts with "/"
+    /// never yields "//" (BUG-064). Every request URL built from the override
+    /// reads it here; the `base_url` field keeps the caller's value.
+    pub(crate) fn base_url_override(&self) -> Option<&str> {
+        self.base_url
+            .as_deref()
+            .map(|base| base.trim_end_matches('/'))
+    }
 }
 
 impl crate::structs::Message {

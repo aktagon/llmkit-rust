@@ -357,8 +357,8 @@ impl PreparedImage<'_> {
         let cfg = provider_config(provider.name);
         let auth_headers = build_auth_headers(provider, cfg);
         let base_url = provider
-            .base_url
-            .clone()
+            .base_url_override()
+            .map(str::to_string)
             .unwrap_or_else(|| cfg.base_url.to_string());
 
         // ADR-096: send the request variant the parts selected, switching
@@ -678,8 +678,8 @@ fn build_image_body(parts: &[Part], options: &ImageOptions) -> Value {
 
 fn build_image_url(provider: &Provider, cfg: &crate::ProviderSpec, model: &str) -> String {
     let base = provider
-        .base_url
-        .clone()
+        .base_url_override()
+        .map(str::to_string)
         .unwrap_or_else(|| cfg.base_url.to_string());
     let mut endpoint = cfg.endpoint.replace("{model}", model);
     endpoint = endpoint.replace("{apiKey}", &provider.api_key);

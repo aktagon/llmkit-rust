@@ -224,13 +224,16 @@ impl PreparedMusic<'_> {
         // Explicit override > the provider's distinct music base > the chat
         // base. Mirrors the video base resolution; mg_cfg.base_url is "" for
         // every provider whose music API shares the chat host.
-        let base_url = provider.base_url.clone().unwrap_or_else(|| {
-            if mg_cfg.base_url.is_empty() {
-                cfg.base_url.to_string()
-            } else {
-                mg_cfg.base_url.to_string()
-            }
-        });
+        let base_url = provider
+            .base_url_override()
+            .map(str::to_string)
+            .unwrap_or_else(|| {
+                if mg_cfg.base_url.is_empty() {
+                    cfg.base_url.to_string()
+                } else {
+                    mg_cfg.base_url.to_string()
+                }
+            });
 
         let (body, url) = build_music_request(
             provider,
@@ -402,8 +405,8 @@ fn build_music_url(
     model: &str,
 ) -> String {
     let base = provider
-        .base_url
-        .clone()
+        .base_url_override()
+        .map(str::to_string)
         .unwrap_or_else(|| cfg.base_url.to_string());
     let mut endpoint = if mg_cfg.gen_endpoint.is_empty() {
         cfg.endpoint.to_string()

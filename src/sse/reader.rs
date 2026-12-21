@@ -540,8 +540,8 @@ fn build_stream_url(
     }
 
     let mut base = provider
-        .base_url
-        .clone()
+        .base_url_override()
+        .map(str::to_string)
         .unwrap_or_else(|| config.base_url.to_string());
     if !config.region_env_var.is_empty() {
         if let Ok(region) = std::env::var(config.region_env_var) {

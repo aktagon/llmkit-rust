@@ -111,8 +111,8 @@ async fn submit_batch_inner(
     lifecycle: &crate::ResourceLifecycleDef,
 ) -> Result<BatchHandle, Error> {
     let base = provider
-        .base_url
-        .clone()
+        .base_url_override()
+        .map(str::to_string)
         .unwrap_or_else(|| config.base_url.to_string());
     let mut headers = build_auth_headers(provider, config);
 
@@ -249,8 +249,8 @@ pub(crate) fn new_batch_adapter(handle: &BatchHandle, raw: bool) -> Result<Batch
         message: format!("async batching not supported: {:?}", provider.name),
     })?;
     let base = provider
-        .base_url
-        .clone()
+        .base_url_override()
+        .map(str::to_string)
         .unwrap_or_else(|| config.base_url.to_string());
     let headers = build_auth_headers(&provider, config);
     let poll_url = if lifecycle.polling_endpoint.is_empty() {
