@@ -177,7 +177,7 @@ pub(crate) fn request_path(config: &ProviderSpec, model: &str) -> String {
 
 /// Turns a keyless request path into the URL the send path posts to: the
 /// client's base URL, the region, and the key where the provider takes it in
-/// the URL (Google's query parameter, an `{apiKey}` template).
+/// the URL (a query-param provider's parameter, an `{apiKey}` template).
 pub(crate) fn send_url(provider: &Provider, config: &ProviderSpec, path: &str) -> String {
     let mut base = provider
         .base_url

@@ -122,16 +122,25 @@ async fn apply_resource_caching(
             .unwrap_or_default(),
     };
 
-    let create_url = format!(
-        "{}{}?{}={}",
+    let mut create_url = format!(
+        "{}{}",
         provider
             .base_url
             .clone()
             .unwrap_or_else(|| config.base_url.to_string()),
         caching.create_endpoint,
-        config.auth_query_param,
-        provider.api_key
     );
+    // The key goes in the URL only for a query-param provider; every other
+    // scheme sends it in a header, below (BUG-059).
+    if matches!(
+        crate::auth_scheme(provider.name),
+        crate::AuthScheme::QueryParamKey
+    ) {
+        create_url.push('?');
+        create_url.push_str(config.auth_query_param);
+        create_url.push('=');
+        create_url.push_str(&provider.api_key);
+    }
 
     let create_body = json!({
         "model": format!("models/{model}"),
@@ -149,16 +158,12 @@ async fn apply_resource_caching(
     let start = crate::clock::Instant::now();
     fire_pre(&options.middleware, &base_event)?;
 
-    // ADR-052: Google resource caching authenticates via a query param, so
-    // there is no auth header to collide — forward the caller custom headers.
-    let caller_headers: Vec<(String, String)> = provider
-        .headers
-        .iter()
-        .map(|(k, v)| (k.clone(), v.clone()))
-        .collect();
+    // The provider's auth header, then the caller's custom headers; a caller
+    // header never replaces the auth header (ADR-052).
+    let headers = crate::request::send_headers(provider, config, &[]);
     let outcome: Result<String, Error> = (async {
         let (status, response_body) =
-            post_json(&create_url, provider.timeout, create_body, &caller_headers).await?;
+            post_json(&create_url, provider.timeout, create_body, &headers).await?;
         if !status.is_success() {
             return Err(crate::response::parse_api_error(
                 provider,

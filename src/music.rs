@@ -394,7 +394,7 @@ fn join_lyrics_text(parts: &[Part]) -> String {
 
 /// Substitute the per-call model into the provider's endpoint template
 /// (Gemini reuses the main generateContent endpoint) and append the query
-/// auth key for query-param-key providers (Google).
+/// auth key for a query-param provider.
 fn build_music_url(
     provider: &Provider,
     cfg: &crate::ProviderSpec,

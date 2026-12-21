@@ -66,7 +66,7 @@ pub fn auth_scheme(provider: ProviderName) -> AuthScheme {
         ProviderName::Doubao => AuthScheme::BearerToken,
         ProviderName::Ernie => AuthScheme::BearerToken,
         ProviderName::Fireworks => AuthScheme::BearerToken,
-        ProviderName::Google => AuthScheme::QueryParamKey,
+        ProviderName::Google => AuthScheme::HeaderApiKey,
         ProviderName::Grok => AuthScheme::BearerToken,
         ProviderName::Groq => AuthScheme::BearerToken,
         ProviderName::Inworld => AuthScheme::BearerToken,

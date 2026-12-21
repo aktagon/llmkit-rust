@@ -391,7 +391,7 @@ impl PreparedVideo<'_> {
             build_video_submit_body(self.vg_cfg.wire_shape, &self.headers, request, &self.parts)?;
         // {model} in the submit endpoint is substituted with the per-call model
         // (Veo's :predictLongRunning path); a no-op for providers that carry the
-        // model in the body. Query-param auth (Google ?key=) is appended last.
+        // model in the body. A query-param provider's key is appended last.
         let url = append_video_auth(
             &self.submit_endpoint.replace("{model}", &request.model),
             provider,
@@ -1732,9 +1732,9 @@ fn path_escape_arn(arn: &str) -> String {
 }
 
 /// Appends the provider's query-param API key to a video URL when the provider
-/// authenticates that way (Google ?key=); a no-op for bearer-header providers
-/// (every other video provider). Picks ? or & based on whether the URL already
-/// carries a query string (the Files-API download URI arrives with ?alt=media).
+/// authenticates that way; a no-op for every header-auth provider, which is
+/// every video provider today. Picks ? or & based on whether the URL already
+/// carries a query string.
 fn append_video_auth(url: &str, provider: &Provider, cfg: &ProviderSpec) -> String {
     if !matches!(auth_scheme(provider.name), AuthScheme::QueryParamKey)
         || cfg.auth_query_param.is_empty()
