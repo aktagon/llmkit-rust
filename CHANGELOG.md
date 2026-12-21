@@ -26,7 +26,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the `tool_call` post event, so middleware and telemetry recorded a success.
   The event now carries `err` and `err_type`.
 
+## [5.3.0] — 2026-12-21
+
+### Added
+
+- **Three image models.** `gemini-nano-banana-3` on Google, and
+  `gpt-image-2.6-sunburst` and `gpt-image-2.6-flare` on OpenAI, are in the
+  image model list. `gemini-nano-banana-3` is also in the model catalogue.
+- **The `8K` image size.** `8K` is in the list of image sizes of
+  `gemini-nano-banana-3`, beside `1K`, `2K` and `4K`. Set it with
+  `.image_size("8K")`.
+- **Image background on Google.** `.background(s)` now works with Google:
+  the value goes out as `imageConfig.background`. Before, the SDK refused it for Google with
+  a validation error. The value is the provider's own spelling:
+  Google takes `TRANSPARENT`, `OPAQUE` or `AUTO`, and OpenAI takes
+  `transparent`, `opaque` or `auto`. Google documents the setting for
+  `gemini-nano-banana-3`, where `TRANSPARENT` returns a PNG with an alpha
+  channel.
+
 ## [5.2.0] — 2026-11-29
+
+This version was not published. Its changes ship in 5.3.0.
 
 ### Added
 
