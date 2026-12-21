@@ -12,7 +12,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The Google API key no longer travels in the URL.** Every request to
   Google now sends the key in the `x-goog-api-key` header. Before, the key was
   the `?key=` query parameter, which proxies, load balancers and request logs
-  record. No API changed, and callers change nothing.
+  record. No API changed. A proxy or test server that read the key from
+  `?key=` must read the header.
 
 ### Fixed
 

@@ -162,8 +162,8 @@ fn cached_records(scoped: &ScopedModels) -> Option<Vec<ParsedModelRecord>> {
 fn cache_key(scoped: &ScopedModels) -> String {
     let effective = effective_provider(scoped);
     let base = effective
-        .base_url
-        .unwrap_or_else(|| provider_config(scoped.target.name).base_url.to_string());
+        .base_url_override()
+        .unwrap_or(provider_config(scoped.target.name).base_url);
     format!(
         "{}\0{}\0{}",
         provider_name_slug(scoped.target.name),
