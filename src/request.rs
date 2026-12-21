@@ -176,8 +176,7 @@ pub(crate) fn request_path(config: &ProviderSpec, model: &str) -> String {
 }
 
 /// Turns a keyless request path into the URL the send path posts to: the
-/// client's base URL, the region, and the key where the endpoint has an
-/// `{apiKey}` template.
+/// client's base URL and the region. The key never enters the URL.
 pub(crate) fn send_url(provider: &Provider, config: &ProviderSpec, path: &str) -> String {
     let mut base = provider
         .base_url_override()
@@ -189,9 +188,7 @@ pub(crate) fn send_url(provider: &Provider, config: &ProviderSpec, path: &str) -
         }
     }
 
-    let endpoint = path.replace("{apiKey}", &provider.api_key);
-
-    format!("{base}{endpoint}")
+    format!("{base}{path}")
 }
 
 pub fn system_placement_for(provider: crate::ProviderName) -> SystemPlacement {

@@ -15,8 +15,7 @@ pub enum Error {
     #[error("unsupported: {0}")]
     Unsupported(String),
     /// The URL is stripped before storage (`reqwest::Error::without_url`) —
-    /// a request URL can carry a secret (an `{apiKey}` endpoint template, a
-    /// caller's base URL), and `reqwest::Error`'s `Display` embeds
+    /// a request URL can carry a secret (a caller's base URL), and `reqwest::Error`'s `Display` embeds
     /// the full URL. Every `?`-propagated transport error in `http.rs`
     /// goes through this `From` impl (below), not `#[from]`, precisely so
     /// the redaction can't be bypassed at a call site.
