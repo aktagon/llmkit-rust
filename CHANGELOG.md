@@ -5,27 +5,6 @@ All notable changes to the Rust SDK are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
-
-### Security
-
-- **The Google API key no longer travels in the URL.** Every request to
-  Google now sends the key in the `x-goog-api-key` header. Before, the key was
-  the `?key=` query parameter, which proxies, load balancers and request logs
-  record. No API changed. A proxy or test server that read the key from
-  `?key=` must read the header.
-
-### Fixed
-
-- **A base URL that ends in `/` no longer produces `//` in the request path.**
-  A client configured with `https://gateway.example/proxy/` sent requests to
-  `/proxy//v1/...`. Every request now joins the base URL and the path with
-  one slash.
-- **A failed tool is reported as failed to middleware.** When a tool returned
-  an error, the agent sent the error text to the model but left `err` unset on
-  the `tool_call` post event, so middleware and telemetry recorded a success.
-  The event now carries `err` and `err_type`.
-
 ## [5.3.0] — 2026-12-21
 
 ### Added
@@ -43,6 +22,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `transparent`, `opaque` or `auto`. Google documents the setting for
   `gemini-nano-banana-3`, where `TRANSPARENT` returns a PNG with an alpha
   channel.
+
+### Fixed
+
+- **A base URL that ends in `/` no longer produces `//` in the request path.**
+  A client configured with `https://gateway.example/proxy/` sent requests to
+  `/proxy//v1/...`. Every request now joins the base URL and the path with
+  one slash.
+- **A failed tool is reported as failed to middleware.** When a tool returned
+  an error, the agent sent the error text to the model but left `err` unset on
+  the `tool_call` post event, so middleware and telemetry recorded a success.
+  The event now carries `err` and `err_type`.
+
+### Security
+
+- **The Google API key no longer travels in the URL.** Every request to
+  Google now sends the key in the `x-goog-api-key` header. Before, the key was
+  the `?key=` query parameter, which proxies, load balancers and request logs
+  record. No API changed. A proxy or test server that read the key from
+  `?key=` must read the header.
 
 ## [5.2.0] — 2026-11-29
 
