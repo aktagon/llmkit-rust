@@ -460,7 +460,7 @@ impl Agent {
                 };
                 crate::http::post_json_sigv4(
                     &url,
-                    self.provider.timeout,
+                    &self.provider.transport(),
                     body,
                     &crate::http::SigV4Credentials {
                         access_key: &self.provider.api_key,
@@ -473,7 +473,7 @@ impl Agent {
                 )
                 .await?
             } else {
-                crate::http::post_json(&url, self.provider.timeout, body, headers).await?
+                crate::http::post_json(&url, &self.provider.transport(), body, headers).await?
             };
         if !status.is_success() {
             return Err(parse_api_error(

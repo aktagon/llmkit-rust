@@ -120,7 +120,7 @@ async fn submit_batch_inner(
         BatchInputMode::FileReferenceInput => {
             let jsonl = build_batch_jsonl(requests, provider, &options, config).await?;
             let file_id =
-                upload_batch_file(&base, provider.timeout, &headers, batch, jsonl).await?;
+                upload_batch_file(&base, &provider.transport(), &headers, batch, jsonl).await?;
             json!({
                 batch.input_field: file_id,
                 "endpoint": batch.endpoint_path,
@@ -152,7 +152,7 @@ async fn submit_batch_inner(
     };
 
     let url = format!("{base}{}", lifecycle.create_endpoint);
-    let (status, response_body) = post_json(&url, provider.timeout, body, &headers).await?;
+    let (status, response_body) = post_json(&url, &provider.transport(), body, &headers).await?;
     if !status.is_success() {
         return Err(crate::response::parse_api_error(
             provider,
@@ -208,7 +208,8 @@ impl JobAdapter for BatchAdapter {
     }
 
     async fn poll(&self) -> Result<PollBody, Error> {
-        let (status, body) = get_text(&self.poll_url, self.provider.timeout, &self.headers).await?;
+        let (status, body) =
+            get_text(&self.poll_url, &self.provider.transport(), &self.headers).await?;
         if !status.is_success() {
             return Err(crate::response::parse_api_error(
                 &self.provider,
@@ -366,7 +367,7 @@ async fn build_batch_jsonl(
 
 async fn upload_batch_file(
     base: &str,
-    timeout: Duration,
+    transport: &crate::http::Transport,
     headers: &[(String, String)],
     batch: &BatchDef,
     data: Vec<u8>,
@@ -378,7 +379,7 @@ async fn upload_batch_file(
             reqwest::multipart::Part::bytes(data).file_name("batch_input.jsonl"),
         );
     let url = format!("{base}/v1/files");
-    let (status, response_body) = post_multipart(&url, timeout, form, headers).await?;
+    let (status, response_body) = post_multipart(&url, transport, form, headers).await?;
     if !status.is_success() {
         return Err(Error::Api {
             hint: None,
@@ -424,7 +425,7 @@ impl BatchAdapter {
             Some(value) => Some(value),
             None if needs_status => {
                 let poll_url = format!("{}{}/{}", base, lifecycle.create_endpoint, handle_id);
-                let (status, body) = get_text(&poll_url, provider.timeout, headers).await?;
+                let (status, body) = get_text(&poll_url, &provider.transport(), headers).await?;
                 if !status.is_success() {
                     return Err(crate::response::parse_api_error(
                         provider,
@@ -444,7 +445,7 @@ impl BatchAdapter {
                 "{base}{}",
                 lifecycle.result_endpoint.replace("{id}", handle_id)
             );
-            let (status, body) = get_text(&url, provider.timeout, headers).await?;
+            let (status, body) = get_text(&url, &provider.transport(), headers).await?;
             if !status.is_success() {
                 return Err(crate::response::parse_api_error(
                     provider,
@@ -468,7 +469,7 @@ impl BatchAdapter {
                 "{base}{}",
                 lifecycle.file_content_endpoint.replace("{id}", &file_id)
             );
-            let (status, body) = get_text(&url, provider.timeout, headers).await?;
+            let (status, body) = get_text(&url, &provider.transport(), headers).await?;
             if !status.is_success() {
                 return Err(crate::response::parse_api_error(
                     provider,

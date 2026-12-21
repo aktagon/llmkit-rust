@@ -57,13 +57,14 @@ pub(crate) async fn open_stream(
         }
     }
 
-    let client = crate::http::client_for(provider.timeout)?;
+    let transport = provider.transport();
+    let client = transport.client()?;
     let request_builder =
         crate::http::with_headers(crate::http::json_post(&client, &url, &body)?, headers);
-    let response = crate::http::within(provider.timeout, request_builder.send()).await?;
+    let response = transport.within(request_builder.send()).await?;
     let status = response.status();
     if !status.is_success() {
-        let body = crate::http::read_text(response, provider.timeout).await?;
+        let body = crate::http::read_text(response, &transport).await?;
         return Err(crate::response::parse_api_error(
             provider,
             status.as_u16(),
@@ -75,7 +76,7 @@ pub(crate) async fn open_stream(
         // Every target reads the body chunk by chunk, so each delta reaches
         // the caller as it arrives, and each read waits at most the idle
         // timeout.
-        body: crate::http::Body::new(response, provider.timeout),
+        body: crate::http::Body::new(response, &transport),
         frames,
     })
 }

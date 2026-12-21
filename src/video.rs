@@ -442,7 +442,7 @@ async fn dispatch_video_submit(prepared: &PreparedVideo<'_>) -> Result<String, E
             .collect();
         post_json_sigv4_text(
             &url,
-            provider.timeout,
+            &provider.transport(),
             body,
             &crate::http::SigV4Credentials {
                 access_key: &provider.api_key,
@@ -455,7 +455,7 @@ async fn dispatch_video_submit(prepared: &PreparedVideo<'_>) -> Result<String, E
         )
         .await?
     } else {
-        post_json_text(&url, provider.timeout, body, &post_headers).await?
+        post_json_text(&url, &provider.transport(), body, &post_headers).await?
     };
     if !status.is_success() {
         return Err(Error::Api {
@@ -754,7 +754,7 @@ pub async fn wait_video(handle: &VideoHandle, poll: VideoPoll) -> Result<VideoRe
                 .collect();
             get_text_sigv4(
                 &poll_url,
-                provider.timeout,
+                &provider.transport(),
                 &crate::http::SigV4Credentials {
                     access_key: &provider.api_key,
                     secret_key: &secret_key,
@@ -767,9 +767,9 @@ pub async fn wait_video(handle: &VideoHandle, poll: VideoPoll) -> Result<VideoRe
             .await?
         } else if let Some(body) = &vertex_poll_body {
             // Vertex Veo is the only POST-poll shape (fetchPredictOperation).
-            post_json(&poll_url, provider.timeout, body.clone(), &headers).await?
+            post_json(&poll_url, &provider.transport(), body.clone(), &headers).await?
         } else {
-            get_text(&poll_url, provider.timeout, &headers).await?
+            get_text(&poll_url, &provider.transport(), &headers).await?
         };
         if !status.is_success() {
             return Err(Error::Api {
@@ -800,8 +800,14 @@ pub async fn wait_video(handle: &VideoHandle, poll: VideoPoll) -> Result<VideoRe
             // terminal poll carried a file reference, not a video URL — resolve
             // it with one more GET before returning.
             let mut final_resp = if !vg_cfg.file_endpoint.is_empty() {
-                resolve_video_file(&base, provider.timeout, vg_cfg, &response_body, &headers)
-                    .await?
+                resolve_video_file(
+                    &base,
+                    &provider.transport(),
+                    vg_cfg,
+                    &response_body,
+                    &headers,
+                )
+                .await?
             } else {
                 resp
             };
@@ -843,7 +849,7 @@ async fn delete_video_job(
     url: &str,
     headers: &[(String, String)],
 ) -> Result<(), Error> {
-    let (status, response_body) = delete_text(url, provider.timeout, headers).await?;
+    let (status, response_body) = delete_text(url, &provider.transport(), headers).await?;
     if !status.is_success() {
         return Err(Error::Api {
             hint: None,
@@ -907,7 +913,7 @@ pub async fn cancel_video(handle: &VideoHandle) -> Result<(), Error> {
         .replace("{operation_id}", operation_id);
     let url = format!("{base}{path}");
     let headers = build_auth_headers(provider, cfg);
-    let (status, response_body) = post_empty(&url, provider.timeout, &headers).await?;
+    let (status, response_body) = post_empty(&url, &provider.transport(), &headers).await?;
     if !status.is_success() {
         return Err(Error::Api {
             hint: None,
@@ -1474,7 +1480,7 @@ fn video_result_from_qwen(vg_cfg: &VideoGenDef, raw: &Value) -> VideoResponse {
 /// transform); the endpoint is config.
 async fn resolve_video_file(
     base: &str,
-    timeout: std::time::Duration,
+    transport: &crate::http::Transport,
     vg_cfg: &VideoGenDef,
     poll_body: &str,
     headers: &[(String, String)],
@@ -1490,7 +1496,7 @@ async fn resolve_video_file(
         "{base}{}",
         vg_cfg.file_endpoint.replace("{file_id}", &file_id)
     );
-    let (status, file_body) = get_text(&url, timeout, headers).await?;
+    let (status, file_body) = get_text(&url, transport, headers).await?;
     if !status.is_success() {
         return Err(Error::Api {
             hint: None,
@@ -1731,7 +1737,7 @@ async fn download_video_bytes(
         if video.url.is_empty() {
             continue;
         }
-        let (status, body) = get_bytes(&video.url, provider.timeout, &headers).await?;
+        let (status, body) = get_bytes(&video.url, &provider.transport(), &headers).await?;
         if !status.is_success() {
             return Err(Error::Api {
                 hint: None,

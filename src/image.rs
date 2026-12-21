@@ -183,10 +183,10 @@ pub async fn generate_image(
                     &request.model,
                     options,
                 )?;
-                post_multipart(&wire.url, provider.timeout, form, &wire.headers).await?
+                post_multipart(&wire.url, &provider.transport(), form, &wire.headers).await?
             }
             ImageBody::Json(body) => {
-                post_json_text(&wire.url, provider.timeout, body, &wire.headers).await?
+                post_json_text(&wire.url, &provider.transport(), body, &wire.headers).await?
             }
         };
 

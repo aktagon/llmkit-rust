@@ -34,6 +34,7 @@ fn music_inputs(b: &Music, msg: impl Into<String>) -> (Provider, MusicRequest, M
         base_url: b.client.provider.base_url.clone(),
         headers: b.client.provider.headers.clone(),
         timeout: b.client.provider.timeout,
+        http_client: b.client.provider.http_client.clone(),
     };
 
     let mut request = MusicRequest {

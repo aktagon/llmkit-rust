@@ -17,6 +17,11 @@ pub struct Provider {
     /// How long a request waits for the next response bytes (BUG-062),
     /// copied from `ProviderConfig::timeout`. `Duration::ZERO` disables it.
     pub timeout: std::time::Duration,
+    /// The caller's HTTP client (ADR-112), copied from
+    /// `ProviderConfig::http_client`. Every request made from this
+    /// `Provider` goes through it, including the polls of a job handle that
+    /// stores it. `None` uses the client llmkit builds.
+    pub http_client: Option<crate::HttpClient>,
 }
 
 /// Capability names one of the SDK's modelled capabilities. The set mirrors
@@ -71,6 +76,7 @@ impl Provider {
             base_url: None,
             headers: std::collections::HashMap::new(),
             timeout: crate::builders::DEFAULT_TIMEOUT,
+            http_client: None,
         }
     }
 

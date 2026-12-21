@@ -78,6 +78,9 @@ pub struct ProviderConfig {
     /// How long a request waits for the next response bytes (BUG-062). Set
     /// via [`Client::timeout`]; `Duration::ZERO` disables it.
     pub timeout: std::time::Duration,
+    /// Sends every provider request of this client (ADR-112). Set via
+    /// [`Client::http_client`]; `None` means the client llmkit builds.
+    pub http_client: Option<crate::HttpClient>,
 }
 
 /// Entry point for the typed-builder API. Hold one per (provider, key)
@@ -121,6 +124,7 @@ impl Client {
                 base_url: None,
                 headers: std::collections::HashMap::new(),
                 timeout: DEFAULT_TIMEOUT,
+                http_client: None,
             },
             default_middleware: Vec::new(),
             model_cache: std::sync::Arc::default(),
@@ -156,6 +160,11 @@ impl Client {
     /// Override the provider's default base URL. Required for providers whose default base URL is a template the caller must substitute (e.g. Vertex AI) and to point an OpenAI-compatible provider or gateway at a self-hosted endpoint.
     pub fn base_url(mut self, url: impl Into<String>) -> Self {
         self.provider.base_url = Some(url.into());
+        self
+    }
+    /// Set the HTTP client that sends every provider request of this client and of every job handle it returns. Build it with [`crate::HttpClient::new`] from a `reqwest::Client`; `llmkit::reqwest` is the matching version. The client owns proxy, certificates, mutual TLS and redirects. The timeout setting still applies.
+    pub fn http_client(mut self, client: crate::HttpClient) -> Self {
+        self.provider.http_client = Some(client);
         self
     }
     /// Set how long this client waits for the next bytes from the provider before the request fails with a timeout error. The wait covers the response headers and every gap between body chunks, so a long healthy stream never times out. `Duration::ZERO` disables it.

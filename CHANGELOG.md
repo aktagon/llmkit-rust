@@ -5,6 +5,27 @@ All notable changes to the Rust SDK are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **Bring your own HTTP client.** `.http_client(HttpClient::new(client))` on a
+  client makes every provider request go through your `reqwest::Client`:
+  text, streams, agents, batches, cache creation, images, music, speech,
+  transcription, video, uploads and the model list. A batch, video or
+  transcription handle the client returns keeps using it. Use it for a proxy,
+  a custom certificate authority, mutual TLS or request tracing.
+  - Build the client with `llmkit::reqwest::Client::builder()`. `llmkit::reqwest`
+    is the reqwest version the SDK uses (0.12), so the types match.
+  - `.timeout(d)` still applies: a request fails with `Error::Timeout` when
+    the provider sends nothing for that long. A timeout set on your own
+    client applies too, and the shorter one ends the request.
+  - Your client applies its own redirect policy, including which headers it
+    sends to the host a redirect names.
+  - `Provider` has a new `http_client` field. A handle you rebuild from a
+    saved job id uses the default client unless you set that field.
+  - With your own client the SDK reads a text reply as UTF-8.
+
 ## [5.3.0] — 2026-12-21
 
 ### Added

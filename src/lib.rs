@@ -77,12 +77,18 @@ pub use agent_stream::{AgentEvent, AgentStream};
 pub use batch::{wait_batch, BatchPoll};
 pub use builders::transcription::{wait_transcription, TranscriptionPoll};
 pub use error::{Error, StreamErrorKind};
+pub use http::HttpClient;
 pub use image::{ImageData, MediaRef, Part};
 pub use job::{JobFailure, JobFailureCode, JobState, JobStatus};
 pub use middleware::{Event, MiddlewareFn, MiddlewareOp, MiddlewarePhase, MiddlewareVeto};
 pub use models::CatalogueError;
 pub use request::{encode_request, RESPONSES};
 pub use request_decode::decode_request;
+/// The reqwest version llmkit uses. Build the `reqwest::Client` for
+/// [`HttpClient::new`] with it, as `llmkit::reqwest::Client::builder()`, so
+/// the client's type matches the one llmkit expects. A crate that depends on
+/// another reqwest major has a different `Client` type.
+pub use reqwest;
 pub use stream::TextStream;
 pub use structs::{
     AudioData, BatchHandle, File, ImageHints, ImageResponse, LiveResult, Message, ModelInfo,
@@ -214,7 +220,7 @@ async fn prompt_inner(
             };
             crate::http::post_json_sigv4(
                 &url,
-                provider.timeout,
+                &provider.transport(),
                 body,
                 &crate::http::SigV4Credentials {
                     access_key: &provider.api_key,
@@ -227,7 +233,7 @@ async fn prompt_inner(
             )
             .await?
         } else {
-            crate::http::post_json(&url, provider.timeout, body, &headers).await?
+            crate::http::post_json(&url, &provider.transport(), body, &headers).await?
         };
     if !status.is_success() {
         return Err(crate::response::parse_api_error(
