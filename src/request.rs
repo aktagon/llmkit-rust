@@ -180,8 +180,8 @@ pub(crate) fn request_path(config: &ProviderSpec, model: &str) -> String {
 /// the URL (a query-param provider's parameter, an `{apiKey}` template).
 pub(crate) fn send_url(provider: &Provider, config: &ProviderSpec, path: &str) -> String {
     let mut base = provider
-        .base_url
-        .clone()
+        .base_url_override()
+        .map(str::to_string)
         .unwrap_or_else(|| config.base_url.to_string());
     if !config.region_env_var.is_empty() {
         if let Ok(region) = std::env::var(config.region_env_var) {

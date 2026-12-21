@@ -642,8 +642,8 @@ fn normalize_audio_part(parts: &[Part]) -> Result<(String, Option<Vec<u8>>), Err
 /// base. Submit/poll/upload endpoints are always relative paths joined to this
 /// base. Mirror of go transcriptionBaseURL.
 fn transcription_base_url(provider: &Provider, cfg: &ProviderSpec) -> String {
-    if let Some(b) = &provider.base_url {
-        return b.clone();
+    if let Some(b) = provider.base_url_override() {
+        return b.to_string();
     }
     cfg.base_url.to_string()
 }

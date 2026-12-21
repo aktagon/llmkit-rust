@@ -125,8 +125,8 @@ async fn apply_resource_caching(
     let mut create_url = format!(
         "{}{}",
         provider
-            .base_url
-            .clone()
+            .base_url_override()
+            .map(str::to_string)
             .unwrap_or_else(|| config.base_url.to_string()),
         caching.create_endpoint,
     );

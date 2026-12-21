@@ -372,8 +372,8 @@ fn scope_body_matches(body: &str) -> bool {
 
 fn build_catalogue_url(provider: &Provider, pcfg: &ProviderSpec, endpoint: &str) -> String {
     let base = provider
-        .base_url
-        .clone()
+        .base_url_override()
+        .map(str::to_string)
         .unwrap_or_else(|| pcfg.base_url.to_string());
     let mut full = format!("{base}{endpoint}");
     if matches!(auth_scheme(provider.name), AuthScheme::QueryParamKey) {

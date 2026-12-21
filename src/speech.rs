@@ -177,13 +177,16 @@ impl PreparedSpeech<'_> {
 
         // Speech base: explicit override > the config's distinct speech base
         // (MiniMax, HANDOFF-094) > chat base, the music base contract.
-        let base_url = provider.base_url.clone().unwrap_or_else(|| {
-            if sg_cfg.base_url.is_empty() {
-                cfg.base_url.to_string()
-            } else {
-                sg_cfg.base_url.to_string()
-            }
-        });
+        let base_url = provider
+            .base_url_override()
+            .map(str::to_string)
+            .unwrap_or_else(|| {
+                if sg_cfg.base_url.is_empty() {
+                    cfg.base_url.to_string()
+                } else {
+                    sg_cfg.base_url.to_string()
+                }
+            });
         let endpoint = if sg_cfg.gen_endpoint.is_empty() {
             cfg.endpoint
         } else {

@@ -943,8 +943,8 @@ pub async fn cancel_video(handle: &VideoHandle) -> Result<(), Error> {
 /// differs from chat, else the chat base. Endpoints are always relative paths
 /// joined to this base — never absolute — so the host stays overridable.
 fn video_base_url(provider: &Provider, cfg: &ProviderSpec, vg_cfg: &VideoGenDef) -> String {
-    if let Some(b) = &provider.base_url {
-        return b.clone();
+    if let Some(b) = provider.base_url_override() {
+        return b.to_string();
     }
     let mut base = if !vg_cfg.video_base_url.is_empty() {
         vg_cfg.video_base_url.to_string()

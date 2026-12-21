@@ -97,8 +97,8 @@ async fn upload_file_inner(
     mime_type: String,
 ) -> Result<File, Error> {
     let base = provider
-        .base_url
-        .clone()
+        .base_url_override()
+        .map(str::to_string)
         .unwrap_or_else(|| config.base_url.to_string());
     let mut url = format!("{base}{}", upload.endpoint);
     if !config.auth_query_param.is_empty()

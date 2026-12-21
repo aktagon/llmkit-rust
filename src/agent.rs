@@ -379,15 +379,25 @@ impl Agent {
             let tool_start = crate::clock::Instant::now();
             fire_pre(&middleware, &tool_event)?;
 
+            let mut tool_error: Option<String> = None;
             let content = match self.find_tool(&call.name) {
-                Some(tool) => tool
-                    .run(call_input_map)
-                    .unwrap_or_else(|error| format!("error: {error}")),
+                Some(tool) => tool.run(call_input_map).unwrap_or_else(|error| {
+                    let text = format!("error: {error}");
+                    tool_error = Some(error);
+                    text
+                }),
                 None => format!("error: unknown tool {:?}", call.name),
             };
 
             let mut tool_post = tool_event.clone();
             tool_post.result = content.clone();
+            // A tool's own error reaches middleware and telemetry, as in Go
+            // and TypeScript (BUG-069). It is untyped, so its kind is the
+            // catch-all "error" (ADR-071).
+            if let Some(error) = tool_error {
+                tool_post.err = Some(error);
+                tool_post.err_type = "error".to_string();
+            }
             tool_post.duration = Some(tool_start.elapsed());
             fire_post(&middleware, &tool_post);
 
