@@ -12,10 +12,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Three image models.** `gemini-nano-banana-3` on Google, and
   `gpt-image-2.6-sunburst` and `gpt-image-2.6-flare` on OpenAI, are in the
   image model list. `gemini-nano-banana-3` is also in the model catalogue.
-- **The `8K` image size.** `.image_size("8K")` is accepted for
-  `gemini-nano-banana-3`, beside `1K`, `2K` and `4K`.
-- **Image background on Google.** `.background(s)` now works with Google: the value goes
-  out as `imageConfig.background`. Before, the SDK refused it for Google with
+- **The `8K` image size.** `8K` is in the list of image sizes of
+  `gemini-nano-banana-3`, beside `1K`, `2K` and `4K`. Set it with
+  `.image_size("8K")`.
+- **Image background on Google.** `.background(s)` now works with Google:
+  the value goes out as `imageConfig.background`. Before, the SDK refused it for Google with
   a validation error. The value is the provider's own spelling:
   Google takes `TRANSPARENT`, `OPAQUE` or `AUTO`, and OpenAI takes
   `transparent`, `opaque` or `auto`. Google documents the setting for
