@@ -386,17 +386,13 @@ fn prepare_video<'a>(
 impl PreparedVideo<'_> {
     /// Builds the submit URL, headers and body for the config's wire shape.
     fn wire_request(&self) -> Result<VideoWireRequest, Error> {
-        let (provider, request) = (self.provider, &self.request);
+        let request = &self.request;
         let (body, headers) =
             build_video_submit_body(self.vg_cfg.wire_shape, &self.headers, request, &self.parts)?;
         // {model} in the submit endpoint is substituted with the per-call model
         // (Veo's :predictLongRunning path); a no-op for providers that carry the
-        // model in the body. A query-param provider's key is appended last.
-        let url = append_video_auth(
-            &self.submit_endpoint.replace("{model}", &request.model),
-            provider,
-            self.cfg,
-        );
+        // model in the body.
+        let url = self.submit_endpoint.replace("{model}", &request.model);
         Ok(VideoWireRequest {
             url,
             headers,
@@ -418,7 +414,7 @@ impl PreparedVideo<'_> {
 ///     header.
 ///   - VideoBedrock (Nova Reel) carries the model in the BODY (modelId), nests
 ///     the prompt under modelInput, carries the caller S3 URI under
-///     outputDataConfig, and is signed with SigV4 (the bearer/query-param
+///     outputDataConfig, and is signed with SigV4 (the bearer/api-key
 ///     header map does not apply).
 ///
 /// The body and any per-shape headers are selected by wire shape; the poll
@@ -433,7 +429,7 @@ async fn dispatch_video_submit(prepared: &PreparedVideo<'_>) -> Result<String, E
         headers: post_headers,
         body,
     } = prepared.wire_request()?;
-    // Bedrock signs every request (SigV4); the bearer/query-param header map
+    // Bedrock signs every request (SigV4); the bearer/api-key header map
     // does not apply. Region/secret/session come from the AWS env vars (empty
     // when unset — like Go's os.Getenv — so the keyless test path still signs).
     let (status, response_body) = if matches!(auth_scheme(provider.name), AuthScheme::SigV4) {
@@ -696,7 +692,7 @@ pub async fn wait_video(handle: &VideoHandle, poll: VideoPoll) -> Result<VideoRe
     //     {operationName}. The model is templated from the handle; the operation
     //     name goes in the body, not the URL.
     //   - default: the verbatim {id} substitution and a GET on the bearer/
-    //     query-param auth path (every other provider).
+    //     api-key header auth path (every other provider).
     //
     // The arms are config-disjoint by design: sigv4 keys off AuthScheme and
     //
@@ -724,24 +720,16 @@ pub async fn wait_video(handle: &VideoHandle, poll: VideoPoll) -> Result<VideoRe
     } else if vertex_poll {
         // Vertex polls with a POST to {model}:fetchPredictOperation; the model
         // is templated into the path, the operation name (the handle id) goes
-        // in the JSON body. Query-param auth is a no-op for Vertex (bearer).
-        let url = append_video_auth(
-            &format!(
-                "{base}{}",
-                vg_cfg.poll_endpoint.replace("{model}", &handle.model)
-            ),
-            provider,
-            cfg,
+        // in the JSON body.
+        let url = format!(
+            "{base}{}",
+            vg_cfg.poll_endpoint.replace("{model}", &handle.model)
         );
         let body = json!({ "operationName": handle.id });
         (url, Some(body))
     } else {
         (
-            append_video_auth(
-                &video_poll_url(vg_cfg.poll_endpoint, &base, &handle.id),
-                provider,
-                cfg,
-            ),
+            video_poll_url(vg_cfg.poll_endpoint, &base, &handle.id),
             None,
         )
     };
@@ -831,11 +819,7 @@ pub async fn wait_video(handle: &VideoHandle, poll: VideoPoll) -> Result<VideoRe
             // the video is in hand, unless the handle keeps it. A failed
             // delete still returns the video (owner, 2026-10-29).
             if !vg_cfg.delete_endpoint.is_empty() && !handle.keep_stored {
-                let delete_url = append_video_auth(
-                    &video_poll_url(vg_cfg.delete_endpoint, &base, &handle.id),
-                    provider,
-                    cfg,
-                );
+                let delete_url = video_poll_url(vg_cfg.delete_endpoint, &base, &handle.id);
                 if let Err(err) = delete_video_job(provider, &delete_url, &headers).await {
                     return Err(Error::VideoDelete {
                         id: handle.id.clone(),
@@ -853,7 +837,7 @@ pub async fn wait_video(handle: &VideoHandle, poll: VideoPoll) -> Result<VideoRe
 
 /// Deletes the provider's stored video job (Gemini Omni, HANDOFF-109). A
 /// non-2xx reply is an [`Error::Api`]; a transport error is an
-/// [`Error::Http`] with the URL stripped, so a `?key=` URL never prints.
+/// [`Error::Http`] with the URL stripped, so a secret in a URL never prints.
 async fn delete_video_job(
     provider: &Provider,
     url: &str,
@@ -921,7 +905,7 @@ pub async fn cancel_video(handle: &VideoHandle) -> Result<(), Error> {
         .cancel_endpoint
         .replace("{model}", &handle.model)
         .replace("{operation_id}", operation_id);
-    let url = append_video_auth(&format!("{base}{path}"), provider, cfg);
+    let url = format!("{base}{path}");
     let headers = build_auth_headers(provider, cfg);
     let (status, response_body) = post_empty(&url, provider.timeout, &headers).await?;
     if !status.is_success() {
@@ -1731,27 +1715,10 @@ fn path_escape_arn(arn: &str) -> String {
     arn.replace('/', "%2F")
 }
 
-/// Appends the provider's query-param API key to a video URL when the provider
-/// authenticates that way; a no-op for every header-auth provider, which is
-/// every video provider today. Picks ? or & based on whether the URL already
-/// carries a query string.
-fn append_video_auth(url: &str, provider: &Provider, cfg: &ProviderSpec) -> String {
-    if !matches!(auth_scheme(provider.name), AuthScheme::QueryParamKey)
-        || cfg.auth_query_param.is_empty()
-    {
-        return url.to_string();
-    }
-    let separator = if url.contains('?') { "&" } else { "?" };
-    format!(
-        "{url}{separator}{}={}",
-        cfg.auth_query_param, provider.api_key
-    )
-}
-
 /// Fetches the finished video for download-delivery providers
 /// (vg_cfg.output_delivery == DeliveryDownload, e.g. OpenRouter). The poll result
 /// placed the temporary fetch URI in VideoData.url; this GETs each one
-/// (carrying the provider's query-param auth when applicable) and moves the
+/// (with the provider's auth headers) and moves the
 /// payload into VideoData.bytes, clearing url so the source-XOR contract holds
 /// (VID-004): download delivery returns bytes, never a url.
 async fn download_video_bytes(
@@ -1764,8 +1731,7 @@ async fn download_video_bytes(
         if video.url.is_empty() {
             continue;
         }
-        let fetch_url = append_video_auth(&video.url, provider, cfg);
-        let (status, body) = get_bytes(&fetch_url, provider.timeout, &headers).await?;
+        let (status, body) = get_bytes(&video.url, provider.timeout, &headers).await?;
         if !status.is_success() {
             return Err(Error::Api {
                 hint: None,

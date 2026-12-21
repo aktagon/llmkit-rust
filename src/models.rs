@@ -319,10 +319,8 @@ fn list_page_url(
 
 // Splices the pagination cursor into the URL using the cursor query-param
 // name carried by the generated CatalogueConfig (ADR-067 Fix A). Applied to
-// the FULL URL after a query-param provider's key is spliced in, so such a
-// provider assembles `?<key param>=...&cursor=...` in the same order
-// as Go/Python (CR-003 cross-SDK catalogue-URL byte-parity). An empty cursor
-// or an empty cursor_param (PaginationNone) leaves the URL unchanged.
+// the full catalogue URL, which carries no key. An empty cursor or an empty
+// cursor_param (PaginationNone) leaves the URL unchanged.
 fn append_cursor(raw_url: &str, cursor_param: &str, cursor: &str) -> String {
     if cursor.is_empty() || cursor_param.is_empty() {
         return raw_url.to_string();
@@ -375,16 +373,7 @@ fn build_catalogue_url(provider: &Provider, pcfg: &ProviderSpec, endpoint: &str)
         .base_url_override()
         .map(str::to_string)
         .unwrap_or_else(|| pcfg.base_url.to_string());
-    let mut full = format!("{base}{endpoint}");
-    if matches!(auth_scheme(provider.name), AuthScheme::QueryParamKey) {
-        let sep = if full.contains('?') { '&' } else { '?' };
-        full = format!(
-            "{full}{sep}{}={}",
-            pcfg.auth_query_param,
-            urlencode(&provider.api_key)
-        );
-    }
-    full
+    format!("{base}{endpoint}")
 }
 
 fn build_catalogue_headers(provider: &Provider, pcfg: &ProviderSpec) -> Vec<(String, String)> {
@@ -397,7 +386,8 @@ fn build_catalogue_headers(provider: &Provider, pcfg: &ProviderSpec) -> Vec<(Str
         AuthScheme::HeaderApiKey => {
             headers.push((pcfg.auth_header.to_string(), provider.api_key.clone()))
         }
-        AuthScheme::QueryParamKey | AuthScheme::SigV4 => {}
+        // SigV4 signs the request elsewhere and sends no key header here.
+        AuthScheme::SigV4 => {}
     }
     if !pcfg.required_header.is_empty() {
         headers.push((

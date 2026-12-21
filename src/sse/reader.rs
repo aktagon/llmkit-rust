@@ -12,7 +12,6 @@ use crate::error::{Error, StreamErrorKind};
 use crate::options::SendOptions;
 use crate::paths::{extract_string_path, opt_int_path};
 use crate::providers::generated::providers::{ProviderName, ProviderSpec};
-use crate::providers::generated::request::{auth_scheme, AuthScheme};
 use crate::providers::generated::stream::{
     stream_config, wire_shape_stream_config, wire_shape_stream_finish_reason_path,
     wire_shape_stream_response_id_path, wire_shape_stream_response_model_path,
@@ -551,14 +550,6 @@ fn build_stream_url(
 
     let mut endpoint = stream.endpoint.replace("{model}", model);
     endpoint = endpoint.replace("{apiKey}", &provider.api_key);
-
-    if matches!(auth_scheme(provider.name), AuthScheme::QueryParamKey) {
-        let separator = if endpoint.contains('?') { "&" } else { "?" };
-        endpoint.push_str(separator);
-        endpoint.push_str(config.auth_query_param);
-        endpoint.push('=');
-        endpoint.push_str(&provider.api_key);
-    }
 
     format!("{base}{endpoint}")
 }

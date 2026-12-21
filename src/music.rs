@@ -33,7 +33,6 @@ use crate::request::build_auth_headers;
 use crate::response::opt_string;
 use crate::structs::{AudioData, MusicResponse};
 use crate::types::Provider;
-use crate::AuthScheme;
 
 // Wire-shape discriminators (mirror the generated string constants).
 const SHAPE_PREDICT: &str = "MusicPredict";
@@ -396,8 +395,8 @@ fn join_lyrics_text(parts: &[Part]) -> String {
 }
 
 /// Substitute the per-call model into the provider's endpoint template
-/// (Gemini reuses the main generateContent endpoint) and append the query
-/// auth key for a query-param provider.
+/// (Gemini reuses the main generateContent endpoint). The key goes in the
+/// URL only where the endpoint has an `{apiKey}` template.
 fn build_music_url(
     provider: &Provider,
     cfg: &crate::ProviderSpec,
@@ -415,13 +414,6 @@ fn build_music_url(
     };
     endpoint = endpoint.replace("{model}", model);
     endpoint = endpoint.replace("{apiKey}", &provider.api_key);
-    if matches!(crate::auth_scheme(provider.name), AuthScheme::QueryParamKey) {
-        let separator = if endpoint.contains('?') { "&" } else { "?" };
-        endpoint.push_str(separator);
-        endpoint.push_str(cfg.auth_query_param);
-        endpoint.push('=');
-        endpoint.push_str(&provider.api_key);
-    }
     format!("{base}{endpoint}")
 }
 

@@ -176,8 +176,8 @@ pub(crate) fn request_path(config: &ProviderSpec, model: &str) -> String {
 }
 
 /// Turns a keyless request path into the URL the send path posts to: the
-/// client's base URL, the region, and the key where the provider takes it in
-/// the URL (a query-param provider's parameter, an `{apiKey}` template).
+/// client's base URL, the region, and the key where the endpoint has an
+/// `{apiKey}` template.
 pub(crate) fn send_url(provider: &Provider, config: &ProviderSpec, path: &str) -> String {
     let mut base = provider
         .base_url_override()
@@ -189,15 +189,7 @@ pub(crate) fn send_url(provider: &Provider, config: &ProviderSpec, path: &str) -
         }
     }
 
-    let mut endpoint = path.replace("{apiKey}", &provider.api_key);
-
-    if matches!(auth_scheme(provider.name), AuthScheme::QueryParamKey) {
-        let separator = if endpoint.contains('?') { "&" } else { "?" };
-        endpoint.push_str(separator);
-        endpoint.push_str(config.auth_query_param);
-        endpoint.push('=');
-        endpoint.push_str(&provider.api_key);
-    }
+    let endpoint = path.replace("{apiKey}", &provider.api_key);
 
     format!("{base}{endpoint}")
 }
@@ -273,7 +265,8 @@ pub fn build_auth_headers(provider: &Provider, config: &ProviderSpec) -> Vec<(St
         AuthScheme::HeaderApiKey => {
             headers.push((config.auth_header.to_string(), provider.api_key.clone()));
         }
-        AuthScheme::QueryParamKey | AuthScheme::SigV4 => {}
+        // SigV4 signs the request elsewhere and sends no key header here.
+        AuthScheme::SigV4 => {}
     }
     if !config.required_header.is_empty() {
         headers.push((
@@ -311,7 +304,8 @@ pub(crate) fn send_headers(
         AuthScheme::HeaderApiKey => {
             headers.push((config.auth_header.to_string(), provider.api_key.clone()))
         }
-        AuthScheme::QueryParamKey | AuthScheme::SigV4 => {}
+        // SigV4 signs the request elsewhere and sends no key header here.
+        AuthScheme::SigV4 => {}
     }
     for (k, v) in &provider.headers {
         if !headers.iter().any(|(hk, _)| hk.eq_ignore_ascii_case(k)) {

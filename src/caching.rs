@@ -122,7 +122,8 @@ async fn apply_resource_caching(
             .unwrap_or_default(),
     };
 
-    let mut create_url = format!(
+    // The key goes in a header, below, never in the URL (BUG-059).
+    let create_url = format!(
         "{}{}",
         provider
             .base_url_override()
@@ -130,17 +131,6 @@ async fn apply_resource_caching(
             .unwrap_or_else(|| config.base_url.to_string()),
         caching.create_endpoint,
     );
-    // The key goes in the URL only for a query-param provider; every other
-    // scheme sends it in a header, below (BUG-059).
-    if matches!(
-        crate::auth_scheme(provider.name),
-        crate::AuthScheme::QueryParamKey
-    ) {
-        create_url.push('?');
-        create_url.push_str(config.auth_query_param);
-        create_url.push('=');
-        create_url.push_str(&provider.api_key);
-    }
 
     let create_body = json!({
         "model": format!("models/{model}"),

@@ -13,7 +13,6 @@ pub enum SystemPlacement {
 pub enum AuthScheme {
     BearerToken,
     HeaderApiKey,
-    QueryParamKey,
     SigV4,
 }
 
