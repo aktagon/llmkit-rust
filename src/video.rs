@@ -35,7 +35,7 @@ use std::time::Duration;
 use crate::error::Error;
 use crate::http::{
     delete_text, get_bytes, get_text, get_text_sigv4, post_empty, post_json, post_json_sigv4_text,
-    post_json_text,
+    post_json_text, same_origin,
 };
 use crate::image::{image_url_content_part, set_image_type, typed_image_parts, Part};
 use crate::json_text::write_json;
@@ -1670,21 +1670,6 @@ fn new_video_trace_id() -> String {
 /// equals the wire path.
 fn path_escape_arn(arn: &str) -> String {
     arn.replace('/', "%2F")
-}
-
-/// Reports whether `url` is an absolute http or https URL with the same
-/// origin as `called`, the URL the SDK just requested: the same scheme, host
-/// and port. Host case and a written-out default port (`:443` on https, `:80`
-/// on http) make no difference. A URL that does not parse, is relative, or
-/// has another scheme is never the same origin.
-///
-/// A URL named in a provider's reply gets the API key and the caller's
-/// headers only when this is true (BUG-128).
-fn same_origin(url: &str, called: &str) -> bool {
-    let (Ok(url), Ok(called)) = (reqwest::Url::parse(url), reqwest::Url::parse(called)) else {
-        return false;
-    };
-    matches!(url.scheme(), "http" | "https") && url.origin() == called.origin()
 }
 
 /// Fetches the finished video for download-delivery providers

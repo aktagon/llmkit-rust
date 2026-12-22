@@ -70,6 +70,11 @@ impl std::fmt::Debug for HttpClient {
 /// read, so a long healthy stream never times out. Expiry returns
 /// `Error::Timeout`. `Duration::ZERO` disables it.
 ///
+/// On a native build the client follows a redirect only to the origin of the
+/// request that was redirected ([`same_origin_redirects`]). reqwest's wasm32
+/// client has no redirect policy: there the runtime's `fetch` follows
+/// redirects by its own rules, and llmkit does not check them.
+///
 /// Native builds use reqwest's `read_timeout`. reqwest's wasm32 client has no
 /// `read_timeout`, so on wasm32 [`Transport::within`] races each wait against
 /// `crate::clock::sleep` (BUG-113).
@@ -83,16 +88,66 @@ pub(crate) fn client_for(timeout: Duration) -> Result<reqwest::Client, Error> {
         return Ok(client.clone());
     }
     #[cfg(not(target_arch = "wasm32"))]
+    let builder = reqwest::Client::builder().redirect(same_origin_redirects());
+    #[cfg(not(target_arch = "wasm32"))]
     let builder = if timeout.is_zero() {
-        reqwest::Client::builder()
+        builder
     } else {
-        reqwest::Client::builder().read_timeout(timeout)
+        builder.read_timeout(timeout)
     };
     #[cfg(target_arch = "wasm32")]
     let builder = reqwest::Client::builder();
     let client = builder.build()?;
     clients.insert(timeout, client.clone());
     Ok(client)
+}
+
+/// Reports whether `url` is an absolute http or https URL with the same
+/// origin as `called`, the URL the SDK just requested: the same scheme, host
+/// and port. Host case and a written-out default port (`:443` on https, `:80`
+/// on http) make no difference. A URL that does not parse, is relative, or
+/// has another scheme is never the same origin.
+///
+/// It is the one origin rule of the SDK, used in two places. A URL named in
+/// a provider's reply gets the API key and the caller's headers only when
+/// this is true (BUG-128). The client llmkit builds follows a redirect only
+/// when this is true ([`same_origin_redirects`]).
+pub(crate) fn same_origin(url: &str, called: &str) -> bool {
+    let (Ok(url), Ok(called)) = (reqwest::Url::parse(url), reqwest::Url::parse(called)) else {
+        return false;
+    };
+    matches!(url.scheme(), "http" | "https") && url.origin() == called.origin()
+}
+
+/// The redirect policy of the client llmkit builds (ADR-112 Amendment 1). It
+/// follows a redirect only when the target has the origin of the previous
+/// hop ([`same_origin`]), so every hop stays on the origin of the request
+/// before it. reqwest drops `Authorization` and cookies when a redirect
+/// changes the host and keeps every other header, so a custom key header such
+/// as `x-api-key` would reach the other host.
+///
+/// A redirect to another origin fails the request with `Error::Http`. Its
+/// text names the redirect status and the target's scheme, host and port. It
+/// never holds the target's path or query, or a request header. reqwest's
+/// default limit of 10 redirects still applies. A client the caller supplies
+/// does not get this policy.
+#[cfg(not(target_arch = "wasm32"))]
+fn same_origin_redirects() -> reqwest::redirect::Policy {
+    reqwest::redirect::Policy::custom(|attempt| {
+        let on_origin = attempt
+            .previous()
+            .last()
+            .is_some_and(|previous| same_origin(attempt.url().as_str(), previous.as_str()));
+        if on_origin {
+            return reqwest::redirect::Policy::default().redirect(attempt);
+        }
+        let refused = format!(
+            "redirect refused: status {} names another origin ({}); the HTTP client llmkit builds follows a redirect only on the origin it called",
+            attempt.status().as_u16(),
+            attempt.url().origin().ascii_serialization()
+        );
+        attempt.error(refused)
+    })
 }
 
 /// How one provider request is sent: the HTTP client and the idle timeout.
