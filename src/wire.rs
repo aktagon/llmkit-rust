@@ -307,6 +307,17 @@ fn str_field(obj: &Map<String, Value>, key: &str) -> String {
         .to_string()
 }
 
+/// A tool result field that is absent reads as ""; present, it is a string.
+fn tool_result_string(tr: &Map<String, Value>, key: &str) -> Result<String, WireError> {
+    match tr.get(key) {
+        None => Ok(String::new()),
+        Some(Value::String(text)) => Ok(text.clone()),
+        Some(other) => Err(WireError::Malformed(format!(
+            "tool_result {key} is not a string: {other}"
+        ))),
+    }
+}
+
 fn object_of<'a>(key: &str, raw: &'a Value) -> Result<&'a Map<String, Value>, WireError> {
     raw.as_object()
         .ok_or_else(|| WireError::Malformed(format!("part {key:?} is not an object")))
@@ -369,9 +380,17 @@ fn part_from_wire(raw: &Value, raw_text: Option<&RawValue>) -> Result<Part, Wire
         "tool_result" => {
             let tr = object_of(key, value)?;
             Part::ToolResult(ToolResult {
-                tool_use_id: str_field(tr, "tool_use_id"),
-                content: str_field(tr, "content"),
-                is_error: tr.get("is_error").and_then(Value::as_bool).unwrap_or(false),
+                tool_use_id: tool_result_string(tr, "tool_use_id")?,
+                content: tool_result_string(tr, "content")?,
+                is_error: match tr.get("is_error") {
+                    None => false,
+                    Some(Value::Bool(flag)) => *flag,
+                    Some(other) => {
+                        return Err(WireError::Malformed(format!(
+                            "tool_result is_error is not a boolean: {other}"
+                        )))
+                    }
+                },
             })
         }
         other => return Err(WireError::Malformed(format!("unknown part key {other:?}"))),

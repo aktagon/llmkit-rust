@@ -181,6 +181,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A wait before a retry is a whole number of milliseconds.** `retry_after`
   is rounded half up. A number that starts or ends with the decimal point
   (`.5`, `1.`) is not read.
+- **BREAKING — a saved history with a tool result field of the wrong type is
+  refused.** `load_history` and `Agent::load` return `WireError::Malformed`
+  when `is_error` of a tool result is present and is not `true` or `false`,
+  or when `content` or `tool_use_id` is present and is not a string. `null`
+  counts as a wrong type. Before, such an `is_error` was read as `false` and
+  such a `content` or `tool_use_id` as an empty string. A history without the
+  `is_error` key still loads, and so does every history that `save_history`
+  wrote.
+
+### Fixed
+
+- **A model listing stops when the provider repeats a page marker.** When a
+  reply names a page marker that this listing already sent,
+  `models().provider(p).list()` returns `CatalogueError::Unavailable`
+  with the marker in the message, and no models. Before, the listing asked
+  for the same pages without end.
 
 ## [5.4.0] — 2026-12-22
 

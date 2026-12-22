@@ -332,6 +332,7 @@ async fn paginate(
 ) -> Result<Vec<ParsedModelRecord>, CatalogueError> {
     let mut cursor = String::new();
     let mut all: Vec<ParsedModelRecord> = Vec::new();
+    let mut sent: std::collections::HashSet<String> = std::collections::HashSet::new();
     loop {
         let url = list_page_url(provider, pcfg, cfg, &cursor);
         let body = fetch_catalogue_url(provider, pcfg, &url).await?;
@@ -339,6 +340,14 @@ async fn paginate(
         all.extend(page.records);
         if page.next_cursor.is_empty() {
             return Ok(all);
+        }
+        sent.insert(cursor);
+        // A marker already sent would fetch a page already read, without end.
+        if sent.contains(&page.next_cursor) {
+            return Err(CatalogueError::unavailable(format!(
+                "the provider repeated the page marker {:?}",
+                page.next_cursor
+            )));
         }
         cursor = page.next_cursor;
     }
