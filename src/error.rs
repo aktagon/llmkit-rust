@@ -22,7 +22,13 @@ pub enum Error {
     /// the full URL. Every `?`-propagated transport error in `http.rs`
     /// goes through this `From` impl (below), not `#[from]`, precisely so
     /// the redaction can't be bypassed at a call site.
-    #[error("http: {0}")]
+    ///
+    /// A redirect that reqwest's redirect policy refused prints the policy's
+    /// reason after reqwest's own text. The client llmkit builds refuses a
+    /// redirect to another origin, and its reason names the redirect status
+    /// and the target's origin, never the target's path or query
+    /// (`reqwest::Error::is_redirect` is true for it).
+    #[error("http: {}", http_error_text(.0))]
     Http(reqwest::Error),
     /// The provider sent nothing for the client timeout (`Client::timeout`).
     /// No response headers came, or no next body chunk (BUG-062, BUG-113).
@@ -392,6 +398,17 @@ fn job_failed_text(job: &str, status: &str, message: &str) -> String {
         format!("{job} failed")
     } else {
         format!("{job} failed: {detail}")
+    }
+}
+
+/// The text of a transport error. reqwest prints only the kind of failure.
+/// For a refused redirect the reason is the redirect policy's own error, the
+/// source of the reqwest error, so it is appended. No other kind gets its
+/// source appended: a source from the network stack is not llmkit's text.
+fn http_error_text(e: &reqwest::Error) -> String {
+    match std::error::Error::source(e) {
+        Some(reason) if e.is_redirect() => format!("{e}: {reason}"),
+        _ => e.to_string(),
     }
 }
 
