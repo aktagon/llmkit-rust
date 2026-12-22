@@ -37,8 +37,9 @@ pub enum Error {
     ///
     /// `provider` is the provider's name in lower case, such as `"openai"`.
     ///
-    /// `message` is the provider's message text. It is the whole reply body
-    /// when the body is not JSON or holds no message.
+    /// `message` is the provider's message text. It is `HTTP <status>`, for
+    /// example `HTTP 502`, when no message can be read from the reply; it is
+    /// never the reply body.
     ///
     /// `body` is the reply body as received, and empty when the error has no
     /// reply body behind it. A body can repeat parts of the request, such as
