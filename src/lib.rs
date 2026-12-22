@@ -9,6 +9,7 @@
 
 mod agent;
 mod agent_stream;
+mod api_error;
 mod batch;
 pub mod builders;
 mod caching;
@@ -195,53 +196,46 @@ async fn prompt_inner(
     let headers = crate::request::send_headers(provider, effective, &content);
     crate::caching::apply_caching(&mut body, provider, &request.model, &options, effective).await?;
 
-    let (status, response_body) =
-        if matches!(crate::auth_scheme(provider.name), crate::AuthScheme::SigV4) {
-            // ADR-052: caller custom headers ride alongside the signed
-            // Bedrock request (added post-signing).
-            let caller_headers: Vec<(String, String)> = provider
-                .headers
-                .iter()
-                .map(|(k, v)| (k.clone(), v.clone()))
-                .collect();
-            let region = std::env::var(config.region_env_var).map_err(|_| Error::Validation {
+    let reply = if matches!(crate::auth_scheme(provider.name), crate::AuthScheme::SigV4) {
+        // ADR-052: caller custom headers ride alongside the signed
+        // Bedrock request (added post-signing).
+        let caller_headers: Vec<(String, String)> = provider
+            .headers
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        let region = std::env::var(config.region_env_var).map_err(|_| Error::Validation {
+            field: "provider".into(),
+            message: format!("missing env var {}", config.region_env_var),
+        })?;
+        let secret_key =
+            std::env::var(config.secret_key_env_var).map_err(|_| Error::Validation {
                 field: "provider".into(),
-                message: format!("missing env var {}", config.region_env_var),
+                message: format!("missing env var {}", config.secret_key_env_var),
             })?;
-            let secret_key =
-                std::env::var(config.secret_key_env_var).map_err(|_| Error::Validation {
-                    field: "provider".into(),
-                    message: format!("missing env var {}", config.secret_key_env_var),
-                })?;
-            let session_token = if config.session_token_env_var.is_empty() {
-                String::new()
-            } else {
-                std::env::var(config.session_token_env_var).unwrap_or_default()
-            };
-            crate::http::post_json_sigv4(
-                &url,
-                &provider.transport(),
-                body,
-                &crate::http::SigV4Credentials {
-                    access_key: &provider.api_key,
-                    secret_key: &secret_key,
-                    session_token: &session_token,
-                    region: &region,
-                    service: config.service_name,
-                },
-                &caller_headers,
-            )
-            .await?
+        let session_token = if config.session_token_env_var.is_empty() {
+            String::new()
         } else {
-            crate::http::post_json(&url, &provider.transport(), body, &headers).await?
+            std::env::var(config.session_token_env_var).unwrap_or_default()
         };
-    if !status.is_success() {
-        return Err(crate::response::parse_api_error(
-            provider,
-            status.as_u16(),
-            &response_body,
-        ));
-    }
+        crate::http::post_json_sigv4(
+            &url,
+            &provider.transport(),
+            body,
+            &crate::http::SigV4Credentials {
+                access_key: &provider.api_key,
+                secret_key: &secret_key,
+                session_token: &session_token,
+                region: &region,
+                service: config.service_name,
+            },
+            &caller_headers,
+        )
+        .await?
+    } else {
+        crate::http::post_json(&url, &provider.transport(), body, &headers).await?
+    };
+    let response_body = reply.success(provider.name)?;
 
     crate::response::decode_response_raw(
         provider.name,

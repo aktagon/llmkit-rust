@@ -3,7 +3,10 @@ use thiserror::Error;
 /// Library-wide error type. Marked `#[non_exhaustive]` so new variants
 /// can be added in 1.0.x without a SemVer break — match arms in
 /// downstream code MUST include `_ =>` to handle future additions.
-#[derive(Debug, Error)]
+///
+/// `Debug` is written by hand (below) so that `{:?}` leaves out the `body` of
+/// [`Error::Api`]. Every other variant prints as `#[derive(Debug)]` prints it.
+#[derive(Error)]
 #[non_exhaustive]
 pub enum Error {
     /// Returned when a request, option, or builder field fails
@@ -32,35 +35,73 @@ pub enum Error {
     Json(#[from] serde_json::Error),
     /// The provider answered with an error status.
     ///
+    /// `provider` is the provider's name in lower case, such as `"openai"`.
+    ///
+    /// `message` is the provider's message text. It is the whole reply body
+    /// when the body is not JSON or holds no message.
+    ///
+    /// `body` is the reply body as received, and empty when the error has no
+    /// reply body behind it. A body can repeat parts of the request, such as
+    /// a rejected prompt, so `Display` and `Debug` both leave it out. Take
+    /// care when you log it yourself.
+    ///
+    /// `error_type` is the provider's error type, such as OpenAI's
+    /// `"invalid_request_error"`, Anthropic's `"rate_limit_error"` or
+    /// Google's `"INVALID_ARGUMENT"`. It is `None` when the reply carries
+    /// none.
+    ///
     /// `reason` is the provider's machine-readable error code, read at the
     /// error reason path the provider declares, such as Google's
     /// `error.details[0].reason` (`"API_KEY_INVALID"` for a rejected key).
     /// It is `None` when the provider declares no such path or the reply
-    /// carries no reason. Branch on `reason`, never on `message` text.
+    /// carries no reason. Branch on `error_type` and `reason`, never on
+    /// `message` text.
     ///
     /// `hint` names the stated catalogue facts a rejected request for a
     /// listed model contradicts, for example `"catalogue:
     /// heygen/heygen-video-1 lists no last frame"`. It is set only on a 400
     /// or 422 reply, and `Display` then appends `"; "` and the hint.
     ///
-    /// `retryable` is true when the same request may succeed if sent again:
-    /// a 429 or 5xx status, or a stream error event whose code the provider
-    /// lists as retryable (OpenAI Responses `server_error` and
-    /// `rate_limit_exceeded`). A failure reported inside a streamed reply has
-    /// `status_code` 200.
+    /// `retryable` is true when the same request may succeed if sent again.
+    /// When the provider says so in a reply header (Anthropic's
+    /// `x-should-retry: true` or `false`), that value is the answer.
+    /// Otherwise it is true for a 429 or 5xx status. For a stream error event
+    /// it is true when the provider lists the event's code as retryable
+    /// (OpenAI Responses `server_error` and `rate_limit_exceeded`). A failure
+    /// reported inside a streamed reply has `status_code` 200.
+    ///
+    /// `retry_after` is how long the provider asks you to wait before a
+    /// retry, read from the reply's `retry-after-ms` or `retry-after` header.
+    /// `None` means the provider named no wait, and
+    /// `Some(Duration::ZERO)` means it said to retry now. The SDK does not
+    /// retry by itself:
+    ///
+    /// ```
+    /// # use std::time::Duration;
+    /// # use llmkit::Error;
+    /// # let err = Error::api("anthropic", 429, "rate limited");
+    /// if let Error::Api { retryable: true, retry_after, .. } = &err {
+    ///     let wait = retry_after.unwrap_or(Duration::from_secs(2));
+    ///     # let _ = wait;
+    /// }
+    /// ```
     ///
     /// The variant is `#[non_exhaustive]`: match it with `..`. Build it
-    /// with [`Error::api`], then set `reason`, `hint` and `retryable` with
-    /// [`Error::reason`], [`Error::hint`] and [`Error::retryable`].
+    /// with [`Error::api`], then set the other fields with [`Error::body`],
+    /// [`Error::error_type`], [`Error::reason`], [`Error::hint`],
+    /// [`Error::retryable`] and [`Error::retry_after`].
     #[error("{}", api_error_text(provider, message, *status_code, hint.as_deref()))]
     #[non_exhaustive]
     Api {
         provider: String,
         status_code: u16,
         message: String,
+        body: String,
+        error_type: Option<String>,
         reason: Option<String>,
         hint: Option<String>,
         retryable: bool,
+        retry_after: Option<std::time::Duration>,
     },
     #[error("middleware veto: {0}")]
     MiddlewareVeto(String),
@@ -168,20 +209,132 @@ impl Error {
     }
 }
 
+/// Prints what `#[derive(Debug)]` prints, except that [`Error::Api`] leaves
+/// out `body` and ends with `..` in its place (ADR-113 ERR-007). The match
+/// has no catch-all arm, so a new variant does not compile until it is added
+/// here.
+impl std::fmt::Debug for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Error::Validation { field, message } => f
+                .debug_struct("Validation")
+                .field("field", field)
+                .field("message", message)
+                .finish(),
+            Error::Unsupported(text) => f.debug_tuple("Unsupported").field(text).finish(),
+            Error::Http(cause) => f.debug_tuple("Http").field(cause).finish(),
+            Error::Timeout => f.write_str("Timeout"),
+            Error::Json(cause) => f.debug_tuple("Json").field(cause).finish(),
+            Error::Api {
+                provider,
+                status_code,
+                message,
+                body: _,
+                error_type,
+                reason,
+                hint,
+                retryable,
+                retry_after,
+            } => f
+                .debug_struct("Api")
+                .field("provider", provider)
+                .field("status_code", status_code)
+                .field("message", message)
+                .field("error_type", error_type)
+                .field("reason", reason)
+                .field("hint", hint)
+                .field("retryable", retryable)
+                .field("retry_after", retry_after)
+                .finish_non_exhaustive(),
+            Error::MiddlewareVeto(text) => f.debug_tuple("MiddlewareVeto").field(text).finish(),
+            Error::PollTimeout { provider, id } => f
+                .debug_struct("PollTimeout")
+                .field("provider", provider)
+                .field("id", id)
+                .finish(),
+            Error::JobFailed {
+                job,
+                provider,
+                id,
+                status,
+                message,
+            } => f
+                .debug_struct("JobFailed")
+                .field("job", job)
+                .field("provider", provider)
+                .field("id", id)
+                .field("status", status)
+                .field("message", message)
+                .finish(),
+            Error::Decoding(text) => f.debug_tuple("Decoding").field(text).finish(),
+            Error::VideoDelete { id, video, source } => f
+                .debug_struct("VideoDelete")
+                .field("id", id)
+                .field("video", video)
+                .field("source", source)
+                .finish(),
+            Error::Stream { kind, message } => f
+                .debug_struct("Stream")
+                .field("kind", kind)
+                .field("message", message)
+                .finish(),
+        }
+    }
+}
+
 impl Error {
-    /// Builds an [`Error::Api`] with no `reason` and no `hint`, retryable for
-    /// a 429 or 5xx status, for example to test how an app handles a provider
-    /// error:
-    /// `Error::api("google", 429, "quota exceeded").reason("RATE_LIMIT_EXCEEDED")`.
+    /// Builds an [`Error::Api`] with an empty `body`, no `error_type`, no
+    /// `reason`, no `hint` and no `retry_after`, retryable for a 429 or 5xx
+    /// status, for example to test how an app handles a provider error:
+    ///
+    /// ```
+    /// # use std::time::Duration;
+    /// # use llmkit::Error;
+    /// let err = Error::api("anthropic", 429, "rate limited")
+    ///     .error_type("rate_limit_error")
+    ///     .retry_after(Duration::from_secs(3));
+    /// # let _ = err;
+    /// ```
     pub fn api(provider: impl Into<String>, status_code: u16, message: impl Into<String>) -> Error {
         Error::Api {
             provider: provider.into(),
             status_code,
             message: message.into(),
+            body: String::new(),
+            error_type: None,
             reason: None,
             hint: None,
             retryable: retryable_status(status_code),
+            retry_after: None,
         }
+    }
+
+    /// Sets the `body` of an [`Error::Api`]: the provider's reply body as
+    /// received. `Display` and `Debug` do not print it. On any other variant
+    /// it returns the error unchanged.
+    pub fn body(mut self, b: impl Into<String>) -> Error {
+        if let Error::Api { body, .. } = &mut self {
+            *body = b.into();
+        }
+        self
+    }
+
+    /// Sets the `error_type` of an [`Error::Api`]. On any other variant it
+    /// returns the error unchanged.
+    pub fn error_type(mut self, t: impl Into<String>) -> Error {
+        if let Error::Api { error_type, .. } = &mut self {
+            *error_type = Some(t.into());
+        }
+        self
+    }
+
+    /// Sets the `retry_after` of an [`Error::Api`]: the wait the provider
+    /// asked for. On any other variant it returns the error unchanged.
+    pub fn retry_after(mut self, wait: std::time::Duration) -> Error {
+        if let Error::Api { retry_after, .. } = &mut self {
+            *retry_after = Some(wait);
+        }
+        self
     }
 
     /// Sets the `retryable` flag of an [`Error::Api`]. On any other variant
@@ -213,7 +366,8 @@ impl Error {
 }
 
 /// Whether an error status may succeed on a second send: 429 or 5xx, the rule
-/// the Go and TS SDKs apply to `Retryable`.
+/// the Go and TS SDKs apply to `Retryable` when the provider's reply does not
+/// say (`crate::api_error`).
 pub(crate) fn retryable_status(status_code: u16) -> bool {
     status_code == 429 || status_code >= 500
 }
@@ -274,13 +428,6 @@ impl From<crate::middleware::MiddlewareVeto> for Error {
         Error::MiddlewareVeto(value.to_string())
     }
 }
-
-
-
-
-
-
-
 
 
 

@@ -353,9 +353,10 @@ async fn fetch_catalogue_url(
     url: &str,
 ) -> Result<String, CatalogueError> {
     let headers = build_catalogue_headers(provider, pcfg);
-    let (status, text) = get_text(url, &provider.transport(), &headers)
+    let reply = get_text(url, &provider.transport(), &headers)
         .await
         .map_err(|err| CatalogueError::Unavailable(err.to_string()))?;
+    let (status, text) = (reply.status, reply.body);
     if status.is_success() {
         return Ok(text);
     }

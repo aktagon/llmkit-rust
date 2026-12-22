@@ -17,16 +17,49 @@ pub(crate) use std::time::Instant;
 pub(crate) use self::wasm::Instant;
 
 /// Time since the Unix epoch, from the wall clock. A clock set before 1970
-/// reads as zero.
-#[cfg(not(target_arch = "wasm32"))]
+/// reads as zero. A unit test can fix the reading with [`fix_unix_time`].
 pub(crate) fn unix_time() -> Duration {
+
+
+
+
+    wall_clock()
+}
+
+
+
+
+
+
+
+/// Makes [`unix_time`] return `at` on this thread until the guard is dropped.
+/// A `#[tokio::test]` runs on one thread, so the calls it awaits read `at`.
+
+
+
+
+
+
+/// Returns [`unix_time`] to the wall clock when dropped.
+
+
+
+
+
+
+
+
+
+
+#[cfg(not(target_arch = "wasm32"))]
+fn wall_clock() -> Duration {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or(Duration::ZERO)
 }
 
 #[cfg(target_arch = "wasm32")]
-pub(crate) fn unix_time() -> Duration {
+fn wall_clock() -> Duration {
     // `as u64` saturates: a negative or NaN reading becomes zero.
     Duration::from_millis(js_sys::Date::now() as u64)
 }

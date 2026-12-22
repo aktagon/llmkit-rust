@@ -27,6 +27,61 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `Provider` has a new `http_client` field. A handle you rebuild from a
     saved job id uses the default client unless you set that field.
   - With your own client the SDK reads a text reply as UTF-8.
+- **`Error::Api` has three new fields: `body`, `error_type` and
+  `retry_after`.**
+  - `body: String` is the provider's reply body as received. It is empty when
+    the error has no reply body behind it. `Display` and `Debug` leave it out,
+    because a reply body can repeat parts of your request. When the body is
+    not JSON, `message` holds the same text and is printed.
+  - `error_type: Option<String>` is the provider's error type, such as
+    `invalid_request_error` on OpenAI, `rate_limit_error` on Anthropic and
+    `INVALID_ARGUMENT` on Google.
+  - `retry_after: Option<Duration>` is the wait the provider asked for. The
+    SDK reads the `retry-after-ms` header first, then `retry-after` in
+    seconds, with or without a fraction, or as an HTTP date. `None` means
+    the provider named no wait. `Some(Duration::ZERO)` means it said to retry
+    now. The SDK still does not retry by itself.
+  - `Error::api(..)` has three new setters: `.body(..)`, `.error_type(..)` and
+    `.retry_after(..)`.
+
+  ```rust
+  if let Error::Api { retryable: true, retry_after, .. } = &err {
+      let wait = retry_after.unwrap_or(Duration::from_secs(2));
+  }
+  ```
+
+### Changed
+
+- **BREAKING — `retryable` on `Error::Api` follows the provider's answer when
+  it gives one.** Anthropic sends the header `x-should-retry` with `true` or
+  `false`, and `retryable` is now that value. Without the header the rule is
+  unchanged: true for status 429 and for 500 and above.
+  - Before: an Anthropic 429 with `x-should-retry: false`, such as a spend
+    limit, had `retryable: true`.
+  - After: it has `retryable: false`. A reply with `x-should-retry: true` has
+    `retryable: true` whatever its status.
+  - Migration: none if you already branch on `retryable`. A loop that retries
+    on `status_code == 429` alone should read `retryable` instead.
+- **BREAKING — every error for a rejected request names the provider and
+  holds the provider's message text.** Images, music, speech, transcription,
+  video, the batch file upload and the transcription upload built their own
+  error. They now build it the same way as a text call.
+  - `provider`. Before: `"OpenAI"` or `"Openrouter"` for images, music, speech
+    and transcription, and a step name such as `"video_submit"`,
+    `"video_poll"`, `"transcription_poll"` or `"batch_file_upload"` for the
+    rest. After: the provider's name in lower case, such as `"openai"`.
+  - `message`. Before: the whole reply body. After: the provider's message
+    text, and the whole body only when it is not JSON or holds no message.
+    The whole body is in `body`.
+  - `Display` prints `provider` and `message`, so its text changes too.
+    Before: `video_submit: {"error":{"code":400,"message":"Unsupported
+    request"}} (400)`. After: `openrouter: Unsupported request (400)`.
+  - `reason`, `error_type` and `retry_after` are now set on these errors too.
+  - Migration: replace a comparison of `provider` with a step name by a match
+    on the call that returned the error, and read `body` where you parsed
+    `message` as JSON.
+- **BREAKING — `{:?}` of `Error::Api` no longer prints every field.** It
+  leaves out `body` and ends with `..`. Every other variant prints as before.
 
 ### Security
 

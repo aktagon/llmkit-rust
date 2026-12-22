@@ -133,15 +133,9 @@ async fn upload_file_inner(
         headers.push(("X-Goog-Upload-Protocol".into(), "multipart".into()));
     }
 
-    let (status, response_body) =
-        post_multipart(&url, &provider.transport(), form, &headers).await?;
-    if !status.is_success() {
-        return Err(crate::response::parse_api_error(
-            provider,
-            status.as_u16(),
-            &response_body,
-        ));
-    }
+    let response_body = post_multipart(&url, &provider.transport(), form, &headers)
+        .await?
+        .success(provider.name)?;
     let parsed: Value = serde_json::from_str(&response_body)?;
 
     let mut file = File {

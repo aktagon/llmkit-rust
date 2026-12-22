@@ -152,15 +152,9 @@ async fn apply_resource_caching(
     // header never replaces the auth header (ADR-052).
     let headers = crate::request::send_headers(provider, config, &[]);
     let outcome: Result<String, Error> = (async {
-        let (status, response_body) =
-            post_json(&create_url, &provider.transport(), create_body, &headers).await?;
-        if !status.is_success() {
-            return Err(crate::response::parse_api_error(
-                provider,
-                status.as_u16(),
-                &response_body,
-            ));
-        }
+        let response_body = post_json(&create_url, &provider.transport(), create_body, &headers)
+            .await?
+            .success(provider.name)?;
         let parsed: Value = serde_json::from_str(&response_body)?;
         let resource_id = extract_string_path(&parsed, caching.response_id_path);
         if resource_id.is_empty() {

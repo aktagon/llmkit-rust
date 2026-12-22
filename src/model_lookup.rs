@@ -66,23 +66,15 @@ pub(crate) fn catalogue_hint(model_id: &str, facts: &[String]) -> Option<String>
 /// owner, 2026-11-01). Callers attach it before the post middleware event,
 /// so middleware sees the error the caller gets.
 pub(crate) fn with_hint(err: Error, hint: Option<String>) -> Error {
-    match err {
-        Error::Api {
-            provider,
-            status_code,
-            message,
-            reason,
-            retryable,
-            ..
-        } if hint.is_some() && matches!(status_code, 400 | 422) => Error::Api {
-            provider,
-            status_code,
-            message,
-            reason,
-            hint,
-            retryable,
-        },
-        other => other,
+    match (&err, hint) {
+        (
+            Error::Api {
+                status_code: 400 | 422,
+                ..
+            },
+            Some(hint),
+        ) => err.hint(hint),
+        _ => err,
     }
 }
 
