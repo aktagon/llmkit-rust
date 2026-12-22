@@ -124,6 +124,65 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **BREAKING — `{:?}` of `Error::Api` no longer prints every field.** It
   leaves out `body` and ends with `..`. Every other variant prints as before.
 
+- **BREAKING — a stream's error code is in `error_type`, not `reason`.** An
+  error that arrives inside a stream reports the stream's own error code,
+  for example `server_error`. It was in `reason` and is now in `error_type`,
+  as in the Go and TypeScript SDKs. `reason` holds only the value at a
+  reply's reason path, such as Google's `API_KEY_INVALID`.
+
+  ```rust
+  // before
+  if let Error::Api { reason: Some(code), .. } = &err { /* stream code */ }
+  // now
+  if let Error::Api { error_type: Some(code), .. } = &err { /* stream code */ }
+  ```
+
+- **BREAKING — `CatalogueError::Unavailable` and `CatalogueError::Scope` have
+  named fields and hold the error behind them.** A failed `models()` call
+  reported only `status 429 Too Many Requests`. It now holds the same
+  `Error::Api` as every other call, with the provider's message, the reply
+  body and the wait before a retry.
+  - `message: String` is the text `Display` prints after the variant's own
+    text. For an error reply it names the provider, the provider's message
+    and the status, such as `openai: Rate limit reached (429)`. Before, it
+    was `status 429 Too Many Requests`. `Display` does not print the reply
+    body.
+  - `source: Option<Box<Error>>` is the `Error::Api` for an error reply. For
+    a failure with no reply, such as a refused connection, it is that error.
+    It is `None` for a middleware veto and for a reply the SDK could not
+    parse.
+  - `source` is also the `std::error::Error` source. A downcast of that
+    source names `Box<llmkit::Error>`.
+  - `CatalogueError` is now `#[non_exhaustive]`: a `match` on it needs a `_`
+    arm.
+  - `LiveResult.errors` keeps its `kind` values. Its `message` is the
+    `Display` text, so it now holds the provider's message too.
+  - `kind()` and the rule for `Scope` are unchanged.
+
+  ```rust
+  // before
+  match err {
+      CatalogueError::Unavailable(text) => eprintln!("{text}"),
+      CatalogueError::Scope(text) => eprintln!("{text}"),
+      CatalogueError::NotSupported => {}
+  }
+  // now
+  match err {
+      CatalogueError::Unavailable { source: Some(source), .. } => {
+          if let Error::Api { retry_after, .. } = *source {
+              // wait for retry_after, then call again
+          }
+      }
+      CatalogueError::Unavailable { message, .. } => eprintln!("{message}"),
+      CatalogueError::Scope { message, .. } => eprintln!("{message}"),
+      _ => {}
+  }
+  ```
+
+- **A wait before a retry is a whole number of milliseconds.** `retry_after`
+  is rounded half up. A number that starts or ends with the decimal point
+  (`.5`, `1.`) is not read.
+
 ### Security
 
 - **The video download no longer sends the API key to another host.** A finished OpenRouter video job names the address the SDK

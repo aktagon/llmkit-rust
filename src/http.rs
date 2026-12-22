@@ -286,7 +286,7 @@ pub(crate) async fn read_bytes(
 /// Every send helper returns one. A caller gets the body with
 /// [`Reply::success`], which turns an error status into the API error. The
 /// model list is the one caller that reads the fields itself: it reports a
-/// `CatalogueError`, not an API error.
+/// `CatalogueError` with the API error as its source.
 pub(crate) struct Reply<B> {
     pub(crate) status: reqwest::StatusCode,
     pub(crate) headers: reqwest::header::HeaderMap,

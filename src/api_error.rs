@@ -83,15 +83,29 @@ fn retryable(header: &str, status_code: u16, headers: &HeaderMap) -> bool {
 pub(crate) fn retry_after(headers: &HeaderMap, now: Duration) -> Option<Duration> {
     let millis = header_text(headers, "retry-after-ms")
         .and_then(decimal)
-        .and_then(|millis| Duration::try_from_secs_f64(millis / 1000.0).ok());
+        .and_then(whole_millis);
     if millis.is_some() {
         return millis;
     }
     let value = header_text(headers, "retry-after")?;
     match decimal(value) {
-        Some(seconds) => Duration::try_from_secs_f64(seconds).ok(),
-        None => http_date(value)?.checked_sub(now),
+        Some(seconds) => whole_millis(seconds * 1000.0),
+        None => {
+            let wait = http_date(value)?.checked_sub(now)?;
+            whole_millis(wait.as_secs_f64() * 1000.0)
+        }
     }
+}
+
+/// A count of milliseconds as a wait, rounded half up to a whole millisecond,
+/// as the Go and TypeScript SDKs round it (ADR-113 ERR-003). `None` when the
+/// count is too large for a `Duration`.
+fn whole_millis(millis: f64) -> Option<Duration> {
+    let rounded = (millis + 0.5).floor();
+    if !(0.0..u64::MAX as f64).contains(&rounded) {
+        return None;
+    }
+    Some(Duration::from_millis(rounded as u64))
 }
 
 /// The first value of the header `name`, without surrounding whitespace.
@@ -99,13 +113,17 @@ fn header_text<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
     Some(headers.get(name)?.to_str().ok()?.trim())
 }
 
-/// A number written with digits and at most one decimal point, such as `3`,
-/// `1.5` or `0`. A sign, an exponent and any other text are not read, so a
-/// negative value is `None`.
+/// A number written as digits, then optionally a point and more digits, such
+/// as `3`, `1.5` or `0`. A sign, an exponent, a number that starts or ends
+/// with the point and any other text are not read, so a negative value is
+/// `None`. The three full-tier SDKs read the same form (ADR-113 ERR-003).
 fn decimal(text: &str) -> Option<f64> {
-    let digits = text.bytes().filter(u8::is_ascii_digit).count();
-    let points = text.bytes().filter(|byte| *byte == b'.').count();
-    if digits == 0 || points > 1 || digits + points != text.len() {
+    let all_digits = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
+    let (whole, fraction) = match text.split_once('.') {
+        Some((whole, fraction)) => (whole, Some(fraction)),
+        None => (text, None),
+    };
+    if !all_digits(whole) || fraction.is_some_and(|fraction| !all_digits(fraction)) {
         return None;
     }
     text.parse().ok()
@@ -129,6 +147,7 @@ fn http_date(text: &str) -> Option<Duration> {
 
 // Tests may write a JSON artifact with serde_json; clippy.toml refuses it in
 // library code.
+
 
 
 
