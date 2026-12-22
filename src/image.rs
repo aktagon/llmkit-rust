@@ -175,7 +175,7 @@ pub async fn generate_image(
 
     let result = (async {
         let wire = prepared.wire_request()?;
-        let (status, response_body) = match wire.body {
+        let reply = match wire.body {
             ImageBody::Multipart => {
                 let form = build_openai_edit_form(
                     &prepared.parts,
@@ -190,16 +190,7 @@ pub async fn generate_image(
             }
         };
 
-        if !status.is_success() {
-            return Err(Error::Api {
-                hint: None,
-                provider: format!("{:?}", provider.name),
-                status_code: status.as_u16(),
-                reason: crate::response::api_error_reason(provider.name, &response_body),
-                message: response_body,
-                retryable: crate::error::retryable_status(status.as_u16()),
-            });
-        }
+        let response_body = reply.success(provider.name)?;
         let raw: Value = serde_json::from_str(&response_body)?;
         let mut parsed = parse_image_response(prepared.img_cfg, provider.name, &raw)?;
         if options.raw {

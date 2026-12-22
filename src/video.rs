@@ -432,7 +432,7 @@ async fn dispatch_video_submit(prepared: &PreparedVideo<'_>) -> Result<String, E
     // Bedrock signs every request (SigV4); the bearer/api-key header map
     // does not apply. Region/secret/session come from the AWS env vars (empty
     // when unset — like Go's os.Getenv — so the keyless test path still signs).
-    let (status, response_body) = if matches!(auth_scheme(provider.name), AuthScheme::SigV4) {
+    let reply = if matches!(auth_scheme(provider.name), AuthScheme::SigV4) {
         let (region, secret_key, session_token) = sigv4_env(cfg);
         // ADR-052: caller custom headers ride alongside the signed request.
         let caller_headers: Vec<(String, String)> = provider
@@ -457,16 +457,7 @@ async fn dispatch_video_submit(prepared: &PreparedVideo<'_>) -> Result<String, E
     } else {
         post_json_text(&url, &provider.transport(), body, &post_headers).await?
     };
-    if !status.is_success() {
-        return Err(Error::Api {
-            hint: None,
-            provider: "video_submit".into(),
-            status_code: status.as_u16(),
-            reason: crate::response::api_error_reason(provider.name, &response_body),
-            message: response_body,
-            retryable: crate::error::retryable_status(status.as_u16()),
-        });
-    }
+    let response_body = reply.success(provider.name)?;
     let raw: Value = serde_json::from_str(&response_body)?;
     let id = lookup_handle_field(&raw, vg_cfg.submit_handle_field);
     if id.is_empty() {
@@ -744,7 +735,7 @@ pub async fn wait_video(handle: &VideoHandle, poll: VideoPoll) -> Result<VideoRe
             });
         }
 
-        let (status, response_body) = if sigv4 {
+        let reply = if sigv4 {
             let (region, secret_key, session_token) = sigv4_env(cfg);
             // ADR-052: caller custom headers ride alongside the signed poll.
             let caller_headers: Vec<(String, String)> = provider
@@ -771,16 +762,7 @@ pub async fn wait_video(handle: &VideoHandle, poll: VideoPoll) -> Result<VideoRe
         } else {
             get_text(&poll_url, &provider.transport(), &headers).await?
         };
-        if !status.is_success() {
-            return Err(Error::Api {
-                hint: None,
-                provider: "video_poll".into(),
-                status_code: status.as_u16(),
-                reason: crate::response::api_error_reason(provider.name, &response_body),
-                message: response_body,
-                retryable: crate::error::retryable_status(status.as_u16()),
-            });
-        }
+        let response_body = reply.success(provider.name)?;
 
         let resp = match parse_video_poll(vg_cfg, provider.name, &response_body)? {
             VideoPollState::Running => None,
@@ -800,14 +782,7 @@ pub async fn wait_video(handle: &VideoHandle, poll: VideoPoll) -> Result<VideoRe
             // terminal poll carried a file reference, not a video URL — resolve
             // it with one more GET before returning.
             let mut final_resp = if !vg_cfg.file_endpoint.is_empty() {
-                resolve_video_file(
-                    &base,
-                    &provider.transport(),
-                    vg_cfg,
-                    &response_body,
-                    &headers,
-                )
-                .await?
+                resolve_video_file(&base, provider, vg_cfg, &response_body, &headers).await?
             } else {
                 resp
             };
@@ -849,17 +824,9 @@ async fn delete_video_job(
     url: &str,
     headers: &[(String, String)],
 ) -> Result<(), Error> {
-    let (status, response_body) = delete_text(url, &provider.transport(), headers).await?;
-    if !status.is_success() {
-        return Err(Error::Api {
-            hint: None,
-            provider: "video_delete".into(),
-            status_code: status.as_u16(),
-            reason: crate::response::api_error_reason(provider.name, &response_body),
-            message: response_body,
-            retryable: crate::error::retryable_status(status.as_u16()),
-        });
-    }
+    delete_text(url, &provider.transport(), headers)
+        .await?
+        .success(provider.name)?;
     Ok(())
 }
 
@@ -913,17 +880,9 @@ pub async fn cancel_video(handle: &VideoHandle) -> Result<(), Error> {
         .replace("{operation_id}", operation_id);
     let url = format!("{base}{path}");
     let headers = build_auth_headers(provider, cfg);
-    let (status, response_body) = post_empty(&url, &provider.transport(), &headers).await?;
-    if !status.is_success() {
-        return Err(Error::Api {
-            hint: None,
-            provider: "video_cancel".into(),
-            status_code: status.as_u16(),
-            reason: crate::response::api_error_reason(provider.name, &response_body),
-            message: response_body,
-            retryable: crate::error::retryable_status(status.as_u16()),
-        });
-    }
+    post_empty(&url, &provider.transport(), &headers)
+        .await?
+        .success(provider.name)?;
     Ok(())
 }
 
@@ -1480,7 +1439,7 @@ fn video_result_from_qwen(vg_cfg: &VideoGenDef, raw: &Value) -> VideoResponse {
 /// transform); the endpoint is config.
 async fn resolve_video_file(
     base: &str,
-    transport: &crate::http::Transport,
+    provider: &Provider,
     vg_cfg: &VideoGenDef,
     poll_body: &str,
     headers: &[(String, String)],
@@ -1496,17 +1455,9 @@ async fn resolve_video_file(
         "{base}{}",
         vg_cfg.file_endpoint.replace("{file_id}", &file_id)
     );
-    let (status, file_body) = get_text(&url, transport, headers).await?;
-    if !status.is_success() {
-        return Err(Error::Api {
-            hint: None,
-            provider: "video_file_retrieve".into(),
-            status_code: status.as_u16(),
-            message: file_body,
-            reason: None,
-            retryable: crate::error::retryable_status(status.as_u16()),
-        });
-    }
+    let file_body = get_text(&url, &provider.transport(), headers)
+        .await?
+        .success(provider.name)?;
     let file_raw: Value = serde_json::from_str(&file_body)?;
     Ok(video_result_from_minimax_file(vg_cfg, &file_raw))
 }
@@ -1762,21 +1713,9 @@ async fn download_video_bytes(
         } else {
             &[]
         };
-        let (status, body) = get_bytes(&video.url, &provider.transport(), headers).await?;
-        if !status.is_success() {
-            return Err(Error::Api {
-                hint: None,
-                provider: "video_download".into(),
-                status_code: status.as_u16(),
-                message: String::from_utf8_lossy(&body).into_owned(),
-                reason: crate::response::api_error_reason(
-                    provider.name,
-                    &String::from_utf8_lossy(&body),
-                ),
-                retryable: crate::error::retryable_status(status.as_u16()),
-            });
-        }
-        video.bytes = body;
+        video.bytes = get_bytes(&video.url, &provider.transport(), headers)
+            .await?
+            .success(provider.name)?;
         video.url = String::new();
     }
     Ok(resp)

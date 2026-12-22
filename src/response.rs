@@ -15,7 +15,7 @@ use crate::providers::generated::response::{
 use crate::response_parts::{decode_chat_parts, encode_chat_parts, no_tool_call_config_error};
 use crate::structs::Part;
 use crate::transforms::check_turn_parts;
-use crate::{usage_paths, Provider, ProviderName, Response, Usage};
+use crate::{usage_paths, ProviderName, Response, Usage};
 
 /// Extracts text + usage from a provider response body into the canonical
 /// [`Response`]. `chat_wire_shape` is the EFFECTIVE wire shape for this request
@@ -528,77 +528,3 @@ pub(crate) fn extract_finish_signal(
         opt_string(extract_string_path(raw, cfg.finish_message_path)),
     )
 }
-
-pub fn parse_api_error(provider: &Provider, status_code: u16, body: &str) -> Error {
-    let config = provider_config(provider.name);
-    let parsed: Result<Value, _> = serde_json::from_str(body);
-    let message = parsed
-        .ok()
-        .and_then(|raw| {
-            if config.error_message_path.is_empty() {
-                None
-            } else {
-                Some(extract_string_path(&raw, config.error_message_path))
-            }
-        })
-        .filter(|message| !message.is_empty())
-        .unwrap_or_else(|| body.to_string());
-
-    Error::Api {
-        hint: None,
-        provider: config.slug.to_string(),
-        status_code,
-        message,
-        reason: api_error_reason(provider.name, body),
-        retryable: crate::error::retryable_status(status_code),
-    }
-}
-
-/// The provider's machine-readable error code in an error body, read at the
-///
-/// declares no path, the body is not JSON, or the body carries no reason.
-pub(crate) fn api_error_reason(provider: ProviderName, body: &str) -> Option<String> {
-    let path = provider_config(provider).error_reason_path;
-    if path.is_empty() {
-        return None;
-    }
-    let raw: Value = serde_json::from_str(body).ok()?;
-    opt_string(extract_string_path(&raw, path))
-}
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-

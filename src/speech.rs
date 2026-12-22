@@ -66,21 +66,10 @@ pub async fn generate_speech(
         // Read raw bytes: the OpenAI shape returns binary audio (not JSON), so
         // the response body must not be lossily UTF-8 decoded before the
         // encoding fork.
-        let (status, response_bytes) =
-            post_json_bytes(&wire.url, &provider.transport(), wire.body, &wire.headers).await?;
-        if !status.is_success() {
-            return Err(Error::Api {
-                hint: None,
-                provider: format!("{:?}", provider.name),
-                status_code: status.as_u16(),
-                message: String::from_utf8_lossy(&response_bytes).into_owned(),
-                reason: crate::response::api_error_reason(
-                    provider.name,
-                    &String::from_utf8_lossy(&response_bytes),
-                ),
-                retryable: crate::error::retryable_status(status.as_u16()),
-            });
-        }
+        let response_bytes =
+            post_json_bytes(&wire.url, &provider.transport(), wire.body, &wire.headers)
+                .await?
+                .success(provider.name)?;
         parse_speech_response(
             &format!("{:?}", provider.name),
             prepared.sg_cfg.audio_response_encoding,
@@ -433,14 +422,12 @@ fn parse_hex_envelope_audio(
                 .pointer("/base_resp/status_msg")
                 .and_then(Value::as_str)
                 .unwrap_or_default();
-            return Err(Error::Api {
-                hint: None,
-                provider: provider_name.to_string(),
-                status_code: 200,
-                message: format!("{msg} (base_resp.status_code {code})"),
-                reason: None,
-                retryable: crate::error::retryable_status(200),
-            });
+            // An error inside a 200 reply: no HTTP error reply is behind it.
+            return Err(Error::api(
+                provider_name,
+                200,
+                format!("{msg} (base_resp.status_code {code})"),
+            ));
         }
     }
     let hex = raw

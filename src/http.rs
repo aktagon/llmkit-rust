@@ -282,24 +282,77 @@ pub(crate) async fn read_bytes(
     Body::new(response, transport).into_bytes().await
 }
 
+/// A provider's reply, read to its end: the status, the headers and the body.
+/// Every send helper returns one. A caller gets the body with
+/// [`Reply::success`], which turns an error status into the API error. The
+/// model list is the one caller that reads the fields itself: it reports a
+/// `CatalogueError`, not an API error.
+pub(crate) struct Reply<B> {
+    pub(crate) status: reqwest::StatusCode,
+    pub(crate) headers: reqwest::header::HeaderMap,
+    pub(crate) body: B,
+}
+
+impl Reply<String> {
+    /// The body of a 2xx reply. Any other status is the [`Error::Api`] that
+    /// [`crate::api_error::from_reply`] builds for `provider`.
+    pub(crate) fn success(self, provider: crate::ProviderName) -> Result<String, Error> {
+        if self.status.is_success() {
+            return Ok(self.body);
+        }
+        Err(crate::api_error::from_reply(
+            provider,
+            self.status.as_u16(),
+            &self.headers,
+            &self.body,
+        ))
+    }
+}
+
+impl Reply<Vec<u8>> {
+    /// [`Reply::success`] for a reply read as bytes. The body of an error
+    /// reply is read as UTF-8 text, invalid bytes as U+FFFD.
+    pub(crate) fn success(self, provider: crate::ProviderName) -> Result<Vec<u8>, Error> {
+        if self.status.is_success() {
+            return Ok(self.body);
+        }
+        Err(crate::api_error::from_reply(
+            provider,
+            self.status.as_u16(),
+            &self.headers,
+            &lossy_utf8(self.body),
+        ))
+    }
+}
+
 /// Sends a request and reads its reply as text, both under the idle timeout.
 pub(crate) async fn text_reply(
     transport: &Transport,
     send: impl Future<Output = Result<reqwest::Response, reqwest::Error>>,
-) -> Result<(reqwest::StatusCode, String), Error> {
+) -> Result<Reply<String>, Error> {
     let response = transport.within(send).await?;
     let status = response.status();
-    Ok((status, read_text(response, transport).await?))
+    let headers = response.headers().clone();
+    Ok(Reply {
+        status,
+        headers,
+        body: read_text(response, transport).await?,
+    })
 }
 
 /// Sends a request and reads its reply as bytes, both under the idle timeout.
 async fn bytes_reply(
     transport: &Transport,
     send: impl Future<Output = Result<reqwest::Response, reqwest::Error>>,
-) -> Result<(reqwest::StatusCode, Vec<u8>), Error> {
+) -> Result<Reply<Vec<u8>>, Error> {
     let response = transport.within(send).await?;
     let status = response.status();
-    Ok((status, read_bytes(response, transport).await?))
+    let headers = response.headers().clone();
+    Ok(Reply {
+        status,
+        headers,
+        body: read_bytes(response, transport).await?,
+    })
 }
 
 /// Apply caller custom headers (Client::add_header, ADR-052) to an
@@ -344,7 +397,7 @@ pub async fn post_json(
     transport: &Transport,
     body: serde_json::Value,
     headers: &[(String, String)],
-) -> Result<(reqwest::StatusCode, String), Error> {
+) -> Result<Reply<String>, Error> {
     post_json_text(url, transport, write_json(&body)?, headers).await
 }
 
@@ -356,7 +409,7 @@ pub(crate) async fn post_json_text(
     transport: &Transport,
     body: String,
     headers: &[(String, String)],
-) -> Result<(reqwest::StatusCode, String), Error> {
+) -> Result<Reply<String>, Error> {
     let client = transport.client()?;
     let request = with_headers(json_post_text(&client, url, body), headers);
     text_reply(transport, request.send()).await
@@ -386,7 +439,7 @@ pub(crate) async fn post_empty(
     url: &str,
     transport: &Transport,
     headers: &[(String, String)],
-) -> Result<(reqwest::StatusCode, String), Error> {
+) -> Result<Reply<String>, Error> {
     let client = transport.client()?;
     let request = with_headers(client.post(url), headers);
     text_reply(transport, request.send()).await
@@ -401,7 +454,7 @@ pub(crate) async fn post_json_bytes(
     transport: &Transport,
     body: String,
     headers: &[(String, String)],
-) -> Result<(reqwest::StatusCode, Vec<u8>), Error> {
+) -> Result<Reply<Vec<u8>>, Error> {
     let client = transport.client()?;
     let request = with_headers(json_post_text(&client, url, body), headers);
     bytes_reply(transport, request.send()).await
@@ -422,7 +475,7 @@ pub(crate) async fn post_json_sigv4(
     body: serde_json::Value,
     creds: &SigV4Credentials<'_>,
     custom_headers: &[(String, String)],
-) -> Result<(reqwest::StatusCode, String), Error> {
+) -> Result<Reply<String>, Error> {
     post_json_sigv4_text(url, transport, write_json(&body)?, creds, custom_headers).await
 }
 
@@ -433,7 +486,7 @@ pub(crate) async fn post_json_sigv4_text(
     body: String,
     creds: &SigV4Credentials<'_>,
     custom_headers: &[(String, String)],
-) -> Result<(reqwest::StatusCode, String), Error> {
+) -> Result<Reply<String>, Error> {
     let client = transport.client()?;
     let body_bytes = body.into_bytes();
     let mut request = client
@@ -464,7 +517,7 @@ pub(crate) async fn get_text_sigv4(
     transport: &Transport,
     creds: &SigV4Credentials<'_>,
     custom_headers: &[(String, String)],
-) -> Result<(reqwest::StatusCode, String), Error> {
+) -> Result<Reply<String>, Error> {
     let client = transport.client()?;
     let mut request = client.get(url).build()?;
     crate::sigv4::sign_request(
@@ -484,7 +537,7 @@ pub async fn get_text(
     url: &str,
     transport: &Transport,
     headers: &[(String, String)],
-) -> Result<(reqwest::StatusCode, String), Error> {
+) -> Result<Reply<String>, Error> {
     let client = transport.client()?;
     let request = with_headers(client.get(url), headers);
     text_reply(transport, request.send()).await
@@ -497,7 +550,7 @@ pub(crate) async fn delete_text(
     url: &str,
     transport: &Transport,
     headers: &[(String, String)],
-) -> Result<(reqwest::StatusCode, String), Error> {
+) -> Result<Reply<String>, Error> {
     let client = transport.client()?;
     let request = with_headers(client.delete(url), headers);
     text_reply(transport, request.send()).await
@@ -507,7 +560,7 @@ pub async fn get_bytes(
     url: &str,
     transport: &Transport,
     headers: &[(String, String)],
-) -> Result<(reqwest::StatusCode, Vec<u8>), Error> {
+) -> Result<Reply<Vec<u8>>, Error> {
     let client = transport.client()?;
     let request = with_headers(client.get(url), headers);
     bytes_reply(transport, request.send()).await
@@ -518,7 +571,7 @@ pub async fn post_multipart(
     transport: &Transport,
     form: reqwest::multipart::Form,
     headers: &[(String, String)],
-) -> Result<(reqwest::StatusCode, String), Error> {
+) -> Result<Reply<String>, Error> {
     let client = transport.client()?;
     let request = with_headers(client.post(url).multipart(form), headers);
     text_reply(transport, request.send()).await

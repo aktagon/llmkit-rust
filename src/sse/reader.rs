@@ -64,10 +64,12 @@ pub(crate) async fn open_stream(
     let response = transport.within(request_builder.send()).await?;
     let status = response.status();
     if !status.is_success() {
+        let headers = response.headers().clone();
         let body = crate::http::read_text(response, &transport).await?;
-        return Err(crate::response::parse_api_error(
-            provider,
+        return Err(crate::api_error::from_reply(
+            provider.name,
             status.as_u16(),
+            &headers,
             &body,
         ));
     }
@@ -426,7 +428,7 @@ fn stream_error_event(
     let retryable = !code.is_empty() && stream.retryable_error_codes.contains(&code.as_str());
     let mut err = Error::api(provider_slug, 200, message).retryable(retryable);
     if !code.is_empty() {
-        err = err.reason(code);
+        err = err.error_type(code);
     }
     Some(err)
 }

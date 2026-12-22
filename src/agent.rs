@@ -13,7 +13,7 @@ use crate::providers::generated::stream::wire_shape_turn_rebuild;
 use crate::request::{
     encode_chat, prepare_request, request_path, send_headers, send_url, ChatRequest,
 };
-use crate::response::{accumulate_usage, decode_response_raw, parse_api_error};
+use crate::response::{accumulate_usage, decode_response_raw};
 use crate::structs::{Message, Part, ToolResult};
 use crate::{Provider, Request, Response, Tool, Usage};
 
@@ -433,55 +433,47 @@ impl Agent {
         crate::caching::apply_caching(&mut body, &self.provider, model, &self.options, config)
             .await?;
         let url = send_url(&self.provider, config, &request_path(config, model));
-        let (status, response_body) =
-            if matches!(auth_scheme(self.provider.name), AuthScheme::SigV4) {
-                // ADR-052: caller custom headers ride alongside the signed
-                // Bedrock request (added post-signing).
-                let caller_headers: Vec<(String, String)> = self
-                    .provider
-                    .headers
-                    .iter()
-                    .map(|(k, v)| (k.clone(), v.clone()))
-                    .collect();
-                let region =
-                    std::env::var(config.region_env_var).map_err(|_| Error::Validation {
-                        field: "provider".into(),
-                        message: format!("missing env var {}", config.region_env_var),
-                    })?;
-                let secret_key =
-                    std::env::var(config.secret_key_env_var).map_err(|_| Error::Validation {
-                        field: "provider".into(),
-                        message: format!("missing env var {}", config.secret_key_env_var),
-                    })?;
-                let session_token = if config.session_token_env_var.is_empty() {
-                    String::new()
-                } else {
-                    std::env::var(config.session_token_env_var).unwrap_or_default()
-                };
-                crate::http::post_json_sigv4(
-                    &url,
-                    &self.provider.transport(),
-                    body,
-                    &crate::http::SigV4Credentials {
-                        access_key: &self.provider.api_key,
-                        secret_key: &secret_key,
-                        session_token: &session_token,
-                        region: &region,
-                        service: config.service_name,
-                    },
-                    &caller_headers,
-                )
-                .await?
+        let reply = if matches!(auth_scheme(self.provider.name), AuthScheme::SigV4) {
+            // ADR-052: caller custom headers ride alongside the signed
+            // Bedrock request (added post-signing).
+            let caller_headers: Vec<(String, String)> = self
+                .provider
+                .headers
+                .iter()
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect();
+            let region = std::env::var(config.region_env_var).map_err(|_| Error::Validation {
+                field: "provider".into(),
+                message: format!("missing env var {}", config.region_env_var),
+            })?;
+            let secret_key =
+                std::env::var(config.secret_key_env_var).map_err(|_| Error::Validation {
+                    field: "provider".into(),
+                    message: format!("missing env var {}", config.secret_key_env_var),
+                })?;
+            let session_token = if config.session_token_env_var.is_empty() {
+                String::new()
             } else {
-                crate::http::post_json(&url, &self.provider.transport(), body, headers).await?
+                std::env::var(config.session_token_env_var).unwrap_or_default()
             };
-        if !status.is_success() {
-            return Err(parse_api_error(
-                &self.provider,
-                status.as_u16(),
-                &response_body,
-            ));
-        }
+            crate::http::post_json_sigv4(
+                &url,
+                &self.provider.transport(),
+                body,
+                &crate::http::SigV4Credentials {
+                    access_key: &self.provider.api_key,
+                    secret_key: &secret_key,
+                    session_token: &session_token,
+                    region: &region,
+                    service: config.service_name,
+                },
+                &caller_headers,
+            )
+            .await?
+        } else {
+            crate::http::post_json(&url, &self.provider.transport(), body, headers).await?
+        };
+        let response_body = reply.success(self.provider.name)?;
         decode_response_raw(
             self.provider.name,
             config.chat_wire_shape,

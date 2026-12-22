@@ -104,18 +104,10 @@ pub async fn generate_music(
 
     let result = (async {
         let wire = prepared.wire_request()?;
-        let (status, response_body) =
-            post_json_text(&wire.url, &provider.transport(), wire.body, &wire.headers).await?;
-        if !status.is_success() {
-            return Err(Error::Api {
-                hint: None,
-                provider: format!("{:?}", provider.name),
-                status_code: status.as_u16(),
-                reason: crate::response::api_error_reason(provider.name, &response_body),
-                message: response_body,
-                retryable: crate::error::retryable_status(status.as_u16()),
-            });
-        }
+        let response_body =
+            post_json_text(&wire.url, &provider.transport(), wire.body, &wire.headers)
+                .await?
+                .success(provider.name)?;
         let raw: Value = serde_json::from_str(&response_body)?;
         let mut parsed = parse_music_response(
             prepared.mg_cfg.wire_shape,

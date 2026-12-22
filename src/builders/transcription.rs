@@ -136,23 +136,14 @@ pub async fn submit_transcription(
         // Upload hop (STT-005): a bytes part is uploaded first to obtain a URL
         // the submit body can reference. URL parts skip this entirely.
         let audio_url = if let Some(raw) = bytes {
-            let (status, body) = post_octet_stream(
+            let body = post_octet_stream(
                 &format!("{base}{}", tc_cfg.upload_endpoint),
                 &provider.transport(),
                 raw,
                 &headers,
             )
-            .await?;
-            if !status.is_success() {
-                return Err(Error::Api {
-                    hint: None,
-                    provider: "transcription_upload".into(),
-                    status_code: status.as_u16(),
-                    reason: crate::response::api_error_reason(provider.name, &body),
-                    message: body,
-                    retryable: crate::error::retryable_status(status.as_u16()),
-                });
-            }
+            .await?
+            .success(provider.name)?;
             let up: Value = serde_json::from_str(&body)?;
             let uploaded = lookup_handle_field(&up, "upload_url");
             if uploaded.is_empty() {
@@ -165,23 +156,14 @@ pub async fn submit_transcription(
             url
         };
 
-        let (status, body) = post_json(
+        let body = post_json(
             &format!("{base}{}", tc_cfg.submit_endpoint),
             &provider.transport(),
             json!({ "audio_url": audio_url }),
             &headers,
         )
-        .await?;
-        if !status.is_success() {
-            return Err(Error::Api {
-                hint: None,
-                provider: "transcription_submit".into(),
-                status_code: status.as_u16(),
-                reason: crate::response::api_error_reason(provider.name, &body),
-                message: body,
-                retryable: crate::error::retryable_status(status.as_u16()),
-            });
-        }
+        .await?
+        .success(provider.name)?;
         let raw: Value = serde_json::from_str(&body)?;
         let id = lookup_handle_field(&raw, tc_cfg.submit_handle_field);
         if id.is_empty() {
@@ -246,6 +228,7 @@ struct TranscriptionAdapter {
     headers: Vec<(String, String)>,
     poll_url: String,
     transport: crate::http::Transport,
+    provider: crate::ProviderName,
     tc_cfg: &'static TranscriptionDef,
 }
 
@@ -257,17 +240,9 @@ impl JobAdapter for TranscriptionAdapter {
     }
 
     async fn poll(&self) -> Result<PollBody, Error> {
-        let (status, body) = get_text(&self.poll_url, &self.transport, &self.headers).await?;
-        if !status.is_success() {
-            return Err(Error::Api {
-                hint: None,
-                provider: "transcription_poll".into(),
-                status_code: status.as_u16(),
-                message: body,
-                reason: None,
-                retryable: crate::error::retryable_status(status.as_u16()),
-            });
-        }
+        let body = get_text(&self.poll_url, &self.transport, &self.headers)
+            .await?
+            .success(self.provider)?;
         let raw: Value = serde_json::from_str(&body)?;
         Ok(PollBody::new(raw))
     }
@@ -314,6 +289,7 @@ fn new_transcription_adapter(handle: &TranscriptionHandle) -> Result<Transcripti
         headers,
         poll_url,
         transport: provider.transport(),
+        provider: provider.name,
         tc_cfg,
     })
 }
@@ -399,23 +375,14 @@ pub async fn transcribe_sync(
     fire_pre(middleware, &base_event)?;
 
     let result = (async {
-        let (status, body) = post_multipart(
+        let body = post_multipart(
             &format!("{base}{}", tc_cfg.submit_endpoint),
             &provider.transport(),
             form,
             &headers,
         )
-        .await?;
-        if !status.is_success() {
-            return Err(Error::Api {
-                hint: None,
-                provider: format!("{:?}", provider.name),
-                status_code: status.as_u16(),
-                reason: crate::response::api_error_reason(provider.name, &body),
-                message: body,
-                retryable: crate::error::retryable_status(status.as_u16()),
-            });
-        }
+        .await?
+        .success(provider.name)?;
         let raw: Value = serde_json::from_str(&body)?;
         Ok(transcription_result_from_openai(&raw))
     })
@@ -679,7 +646,7 @@ async fn post_octet_stream(
     transport: &crate::http::Transport,
     body: Vec<u8>,
     headers: &[(String, String)],
-) -> Result<(reqwest::StatusCode, String), Error> {
+) -> Result<crate::http::Reply<String>, Error> {
     let client = transport.client()?;
     let request = crate::http::with_headers(
         client
