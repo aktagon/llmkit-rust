@@ -94,8 +94,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     `"video_poll"`, `"transcription_poll"` or `"batch_file_upload"` for the
     rest. After: the provider's name in lower case, such as `"openai"`.
   - `message`. Before: the whole reply body. After: the provider's message
-    text, and the whole body only when it is not JSON or holds no message.
-    The whole body is in `body`.
+    text, and `HTTP <status>` when no message can be read; see the next
+    entry. The whole body is in `body`.
   - `Display` prints `provider` and `message`, so its text changes too.
     Before: `video_submit: {"error":{"code":400,"message":"Unsupported
     request"}} (400)`. After: `openrouter: Unsupported request (400)`.
@@ -103,6 +103,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Migration: replace a comparison of `provider` with a step name by a match
     on the call that returned the error, and read `body` where you parsed
     `message` as JSON.
+- **BREAKING — `message` on `Error::Api` is `HTTP <status>` when the reply
+  has no readable message.** Examples are `HTTP 502` and `HTTP 404`. This
+  covers a body that is not JSON, an empty body, and a JSON body whose message
+  is absent, `null`, an object or an array. Before, `message` was the whole
+  reply body, or the JSON text of the object or array, and `Display` printed
+  it. `error_type` and `reason` are now `None` when the reply holds an object
+  or an array there. The reply body is in `body`, unchanged.
+
+  ```rust
+  // Before: message held the gateway's HTML page.
+  if let Error::Api { message, .. } = &err {
+      if message.contains("Bad Gateway") { /* ... */ }
+  }
+
+  // After: message is "HTTP 502". Read the status, or body for the page.
+  if let Error::Api { status_code: 502, .. } = &err { /* ... */ }
+  ```
 - **BREAKING — `{:?}` of `Error::Api` no longer prints every field.** It
   leaves out `body` and ends with `..`. Every other variant prints as before.
 

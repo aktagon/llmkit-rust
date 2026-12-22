@@ -11,16 +11,19 @@ use reqwest::header::HeaderMap;
 use serde_json::Value;
 
 use crate::error::{retryable_status, Error};
-use crate::paths::extract_string_path;
+use crate::paths::navigate_path;
 use crate::providers::generated::providers::{provider_config, ProviderName};
 
 /// The API error for a reply with an error status.
 ///
-/// - `message` is the text at the provider's error message path, or the
-///   whole body when the body is not JSON or holds no message there.
-/// - `error_type` and `reason` are the values at the provider's error type
+/// - `message` is the text at the provider's error message path. A body
+///   that is not JSON, an empty body, and a path that is absent or holds an
+///   object, an array, null or empty text give `HTTP <status>`, for example
+///   `HTTP 502`. The body is never the message, because `Display` prints the
+///   message (ADR-113 ERR-007).
+/// - `error_type` and `reason` are the texts at the provider's error type
 ///   and error reason paths, `None` when the provider declares no path or the
-///   body holds no value there.
+///   body holds no text there.
 /// - `retry_after` comes from the reply headers ([`retry_after`]).
 /// - `retryable` comes from the provider's retry header when the provider
 ///   declares one, else from the status ([`retryable`]).
@@ -33,14 +36,24 @@ pub(crate) fn from_reply(
 ) -> Error {
     let config = provider_config(provider);
     let parsed: Option<Value> = serde_json::from_str(body).ok();
+    // The text at a path: a string as it is, a number or a boolean in its
+    // printed form. An object and an array are not text, as in the Go and
+    // TypeScript SDKs.
     let at = |path: &str| -> Option<String> {
-        let text = extract_string_path(parsed.as_ref()?, path);
+        if path.is_empty() {
+            return None;
+        }
+        let text = match navigate_path(parsed.as_ref()?, path)? {
+            Value::String(text) => text.clone(),
+            value @ (Value::Number(_) | Value::Bool(_)) => value.to_string(),
+            Value::Null | Value::Array(_) | Value::Object(_) => return None,
+        };
         (!text.is_empty()).then_some(text)
     };
     let mut err = Error::api(
         config.slug,
         status_code,
-        at(config.error_message_path).unwrap_or_else(|| body.to_string()),
+        at(config.error_message_path).unwrap_or_else(|| format!("HTTP {status_code}")),
     )
     .retryable(retryable(config.retryable_header, status_code, headers))
     .body(body);
@@ -147,6 +160,19 @@ fn http_date(text: &str) -> Option<Duration> {
 
 // Tests may write a JSON artifact with serde_json; clippy.toml refuses it in
 // library code.
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 
 
