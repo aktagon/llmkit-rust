@@ -5,6 +5,7 @@
 //! because `crate::providers` is the generated subpackage path and Rust
 //! forbids shadowing it with a sibling module.
 
+use crate::api_error::from_reply;
 use crate::builders::Client;
 use crate::builders::{Models, ScopedModels};
 use crate::catalogue::{
@@ -40,14 +41,49 @@ use serde_json::{json, Value};
 ///   (OpenAI's `api.model.read` scope is the canonical case).
 /// * [`CatalogueError::Unavailable`] — any other non-2xx response or
 ///   network failure during a live HTTP call.
+///
+/// `Unavailable` and `Scope` hold the error behind them in `source`
+/// (ADR-113 ERR-005):
+///
+/// * After an error reply it is the [`crate::Error::Api`] built from the
+///   reply, with the provider's message, the raw body and the retry wait.
+/// * After a failure with no reply, such as a refused connection, it is that
+///   error, and never an `Error::Api`.
+/// * It is `None` when no `crate::Error` is behind the failure: a middleware
+///   veto, or a reply that could not be parsed.
+///
+/// `message` is the text `Display` prints after the variant's own text. For
+/// an error reply it names the provider, the provider's message and the
+/// status. `Display` never prints the raw body.
+///
+/// ```
+/// # use llmkit::{CatalogueError, Error};
+/// # let err = CatalogueError::NotSupported;
+/// if let CatalogueError::Unavailable { source: Some(source), .. } = &err {
+///     if let Error::Api { retry_after, .. } = &**source {
+///         # let _ = retry_after;
+///     }
+/// }
+/// ```
+///
+/// `source` is also the `std::error::Error` source. It is boxed, so a
+/// downcast of that source names `Box<llmkit::Error>`. The enum is
+/// `#[non_exhaustive]`: match it with a `_` arm.
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum CatalogueError {
     #[error("llmkit: provider does not expose a models endpoint")]
     NotSupported,
-    #[error("llmkit: provider models endpoint unavailable: {0}")]
-    Unavailable(String),
-    #[error("llmkit: api key lacks scope for models endpoint: {0}")]
-    Scope(String),
+    #[error("llmkit: provider models endpoint unavailable: {message}")]
+    Unavailable {
+        message: String,
+        source: Option<Box<crate::Error>>,
+    },
+    #[error("llmkit: api key lacks scope for models endpoint: {message}")]
+    Scope {
+        message: String,
+        source: Option<Box<crate::Error>>,
+    },
 }
 
 impl CatalogueError {
@@ -57,8 +93,16 @@ impl CatalogueError {
     pub fn kind(&self) -> &'static str {
         match self {
             CatalogueError::NotSupported => "not_supported",
-            CatalogueError::Unavailable(_) => "unavailable",
-            CatalogueError::Scope(_) => "scope",
+            CatalogueError::Unavailable { .. } => "unavailable",
+            CatalogueError::Scope { .. } => "scope",
+        }
+    }
+
+    /// `Unavailable` with no `crate::Error` behind it.
+    fn unavailable(message: String) -> Self {
+        CatalogueError::Unavailable {
+            message,
+            source: None,
         }
     }
 }
@@ -186,7 +230,7 @@ async fn fetch_list(scoped: &ScopedModels) -> Result<Vec<ParsedModelRecord>, Cat
     // (HANDOFF-036 A3); the Swift seam is the reference.
     let mws: &[MiddlewareFn] = &scoped.client.default_middleware;
     fire_pre(mws, &base_event)
-        .map_err(|veto| CatalogueError::Unavailable(format!("middleware veto: {veto}")))?;
+        .map_err(|veto| CatalogueError::unavailable(format!("middleware veto: {veto}")))?;
     let start = crate::clock::Instant::now();
     let effective = effective_provider(scoped);
     let result = paginate(&effective, pcfg, cfg).await;
@@ -194,8 +238,7 @@ async fn fetch_list(scoped: &ScopedModels) -> Result<Vec<ParsedModelRecord>, Cat
     post_event.duration = Some(start.elapsed());
     if let Err(err) = &result {
         post_event.err = Some(err.to_string());
-        // CatalogueError carries no crate Error variant (the typed cause is
-        // already erased into its message), so the kind is the catch-all.
+        // The event's kind stays the catch-all for every CatalogueError.
         post_event.err_type = "error".to_string();
     }
     fire_post(mws, &post_event);
@@ -225,7 +268,7 @@ pub(crate) async fn catalogue_run_get(
     // Client-scoped hooks observe catalogue calls (HANDOFF-036 A3).
     let mws: &[MiddlewareFn] = &scoped.client.default_middleware;
     fire_pre(mws, &base_event)
-        .map_err(|veto| CatalogueError::Unavailable(format!("middleware veto: {veto}")))?;
+        .map_err(|veto| CatalogueError::unavailable(format!("middleware veto: {veto}")))?;
     let start = crate::clock::Instant::now();
     let effective = effective_provider(scoped);
     let endpoint_with_id = format!("{}/{}", cfg.endpoint, id);
@@ -235,8 +278,7 @@ pub(crate) async fn catalogue_run_get(
     post_event.duration = Some(start.elapsed());
     if let Err(err) = &body {
         post_event.err = Some(err.to_string());
-        // CatalogueError carries no crate Error variant (the typed cause is
-        // already erased into its message), so the kind is the catch-all.
+        // The event's kind stays the catch-all for every CatalogueError.
         post_event.err_type = "error".to_string();
     }
     fire_post(mws, &post_event);
@@ -353,17 +395,27 @@ async fn fetch_catalogue_url(
     url: &str,
 ) -> Result<String, CatalogueError> {
     let headers = build_catalogue_headers(provider, pcfg);
+    // No reply: the cause is the transport error, and no API error is built.
     let reply = get_text(url, &provider.transport(), &headers)
         .await
-        .map_err(|err| CatalogueError::Unavailable(err.to_string()))?;
-    let (status, text) = (reply.status, reply.body);
-    if status.is_success() {
-        return Ok(text);
+        .map_err(|err| CatalogueError::Unavailable {
+            message: err.to_string(),
+            source: Some(Box::new(err)),
+        })?;
+    if reply.status.is_success() {
+        return Ok(reply.body);
     }
-    if status.as_u16() == 403 && scope_body_matches(&text) {
-        return Err(CatalogueError::Scope(format!("status {status}")));
+    let status = reply.status.as_u16();
+    // The one function that builds an API error from a reply (ADR-113
+    // ERR-005). Its Display names the provider, the provider's message and
+    // the status, and leaves the raw body out.
+    let api = from_reply(provider.name, status, &reply.headers, &reply.body);
+    let message = api.to_string();
+    let source = Some(Box::new(api));
+    if status == 403 && scope_body_matches(&reply.body) {
+        return Err(CatalogueError::Scope { message, source });
     }
-    Err(CatalogueError::Unavailable(format!("status {status}")))
+    Err(CatalogueError::Unavailable { message, source })
 }
 
 fn scope_body_matches(body: &str) -> bool {
@@ -416,7 +468,7 @@ fn dispatch_parser(kind: &str, body: &str) -> Result<ParsedModelsPage, Catalogue
         "ParseOpenAICohortModels" => parse_openai_cohort_models_response(bytes),
         _ => return Err(CatalogueError::NotSupported),
     };
-    result.map_err(|e| CatalogueError::Unavailable(format!("parse {kind}: {e}")))
+    result.map_err(|e| CatalogueError::unavailable(format!("parse {kind}: {e}")))
 }
 
 fn parse_single_record(kind: &str, body: &str) -> Result<ParsedModelRecord, CatalogueError> {
@@ -430,7 +482,7 @@ fn parse_single_record(kind: &str, body: &str) -> Result<ParsedModelRecord, Cata
     page.records
         .into_iter()
         .next()
-        .ok_or_else(|| CatalogueError::Unavailable("empty single-record response".to_string()))
+        .ok_or_else(|| CatalogueError::unavailable("empty single-record response".to_string()))
 }
 
 fn enrich(scoped: &ScopedModels, records: Vec<ParsedModelRecord>) -> Vec<ModelInfo> {
