@@ -7,26 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [5.4.0] — 2026-12-22
-
 ### Added
 
-- **Bring your own HTTP client.** `.http_client(HttpClient::new(client))` on a
-  client makes every provider request go through your `reqwest::Client`:
-  text, streams, agents, batches, cache creation, images, music, speech,
-  transcription, video, uploads and the model list. A batch, video or
-  transcription handle the client returns keeps using it. Use it for a proxy,
-  a custom certificate authority, mutual TLS or request tracing.
-  - Build the client with `llmkit::reqwest::Client::builder()`. `llmkit::reqwest`
-    is the reqwest version the SDK uses (0.12), so the types match.
-  - `.timeout(d)` still applies: a request fails with `Error::Timeout` when
-    the provider sends nothing for that long. A timeout set on your own
-    client applies too, and the shorter one ends the request.
-  - Your client applies its own redirect policy, including which headers it
-    sends to the host a redirect names.
-  - `Provider` has a new `http_client` field. A handle you rebuild from a
-    saved job id uses the default client unless you set that field.
-  - With your own client the SDK reads a text reply as UTF-8.
 - **`Error::Api` has three new fields: `body`, `error_type` and
   `retry_after`.**
   - `body: String` is the provider's reply body as received. It is empty when
@@ -182,6 +164,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A wait before a retry is a whole number of milliseconds.** `retry_after`
   is rounded half up. A number that starts or ends with the decimal point
   (`.5`, `1.`) is not read.
+
+## [5.4.0] — 2026-12-22
+
+### Added
+
+- **Bring your own HTTP client.** `.http_client(HttpClient::new(client))` on a
+  client makes every provider request go through your `reqwest::Client`:
+  text, streams, agents, batches, cache creation, images, music, speech,
+  transcription, video, uploads and the model list. A batch, video or
+  transcription handle the client returns keeps using it. Use it for a proxy,
+  a custom certificate authority, mutual TLS or request tracing.
+  - Build the client with `llmkit::reqwest::Client::builder()`. `llmkit::reqwest`
+    is the reqwest version the SDK uses (0.12), so the types match.
+  - `.timeout(d)` still applies: a request fails with `Error::Timeout` when
+    the provider sends nothing for that long. A timeout set on your own
+    client applies too, and the shorter one ends the request.
+  - Your client applies its own redirect policy, including which headers it
+    sends to the host a redirect names.
+  - `Provider` has a new `http_client` field. A handle you rebuild from a
+    saved job id uses the default client unless you set that field.
+  - With your own client the SDK reads a text reply as UTF-8.
 
 ### Security
 
