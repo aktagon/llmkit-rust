@@ -359,7 +359,10 @@ fn flat_tool_turn(parts: &[Part], config: &ProviderSpec) -> Vec<Value> {
         _ => None,
     });
     if config.chat_wire_shape == "ChatAnthropic" {
-        let blocks: Vec<Value> = results.map(anthropic_tool_result_block).collect();
+        let encoding = tool_result_error_encoding(config);
+        let blocks: Vec<Value> = results
+            .map(|result| anthropic_tool_result_block(result, encoding))
+            .collect();
         return vec![json!({"role": "user", "content": blocks})];
     }
     if config.chat_wire_shape == "ChatResponsesOpenAI" {
@@ -586,7 +589,10 @@ fn bedrock_content(parts: &[Part], config: &ProviderSpec) -> Vec<Value> {
                 }
             })),
             Part::ToolCall(call) => Some(request_tool_call(call, config)),
-            Part::ToolResult(result) => Some(bedrock_tool_result_block(result)),
+            Part::ToolResult(result) => Some(bedrock_tool_result_block(
+                result,
+                tool_result_error_encoding(config),
+            )),
             Part::Text(text) => Some(json!({"text": text})),
             _ => unreachable!("to_internal admits only chat part kinds"),
         })
@@ -655,7 +661,7 @@ fn google_parts(
                 let name = id_to_name
                     .get(&result.tool_use_id)
                     .unwrap_or(&result.tool_use_id);
-                google_function_response(name, &result.content)
+                google_function_response(name, result, tool_result_error_encoding(config))
             }
             Part::Text(text) => json!({"text": text}),
             _ => unreachable!("to_internal admits only chat part kinds"),
@@ -779,30 +785,65 @@ fn responses_tool_result(result: &ToolResult) -> Value {
     })
 }
 
-fn anthropic_tool_result_block(result: &ToolResult) -> Value {
-    json!({
+/// The values of the tool-call config's `result_error_encoding`: how a
+/// provider's request marks a failed tool result (ADR-088 Amendment 1,
+/// STEP-014). A provider whose tool result has no error field carries "", and
+/// its request is the same for a failed and a successful result.
+///
+/// The tool_result block carries `is_error: true`.
+const TOOL_ERROR_IS_ERROR_FLAG: &str = "is_error_flag";
+/// The functionResponse's response object is `{error: <text>}` in place of
+/// `{result: <text>}`.
+const TOOL_ERROR_RESPONSE_KEY: &str = "error_response_key";
+/// The toolResult carries `status: "error"`.
+const TOOL_ERROR_STATUS_FIELD: &str = "status_field";
+
+/// The error encoding of `config`'s provider, or "" when its tool result has
+/// no error field. The encoders select on this fact, never on the provider's
+/// name.
+fn tool_result_error_encoding(config: &ProviderSpec) -> &'static str {
+    tool_call_config(config.name).map_or("", |tool| tool.result_error_encoding)
+}
+
+// The three builders below write the error field only for a result with
+// is_error set, so a successful result is the bytes it was before the flag
+// existed (STEP-015). The text is sent as it is in the result.
+
+fn anthropic_tool_result_block(result: &ToolResult, error_encoding: &str) -> Value {
+    let mut block = json!({
         "type": "tool_result",
         "tool_use_id": result.tool_use_id,
         "content": result.content,
-    })
+    });
+    if result.is_error && error_encoding == TOOL_ERROR_IS_ERROR_FLAG {
+        block["is_error"] = Value::Bool(true);
+    }
+    block
 }
 
-fn google_function_response(name: &str, content: &str) -> Value {
+fn google_function_response(name: &str, result: &ToolResult, error_encoding: &str) -> Value {
+    let key = if result.is_error && error_encoding == TOOL_ERROR_RESPONSE_KEY {
+        "error"
+    } else {
+        "result"
+    };
     json!({
         "functionResponse": {
             "name": name,
-            "response": {"result": content},
+            "response": {key: result.content},
         }
     })
 }
 
-fn bedrock_tool_result_block(result: &ToolResult) -> Value {
-    json!({
-        "toolResult": {
-            "toolUseId": result.tool_use_id,
-            "content": [{"text": result.content}],
-        }
-    })
+fn bedrock_tool_result_block(result: &ToolResult, error_encoding: &str) -> Value {
+    let mut tool_result = json!({
+        "toolUseId": result.tool_use_id,
+        "content": [{"text": result.content}],
+    });
+    if result.is_error && error_encoding == TOOL_ERROR_STATUS_FIELD {
+        tool_result["status"] = Value::String("error".into());
+    }
+    json!({"toolResult": tool_result})
 }
 
 fn map_role(role: &str, config: &ProviderSpec) -> String {
@@ -815,6 +856,8 @@ fn map_role(role: &str, config: &ProviderSpec) -> String {
 }
 
 // Tests may compare against serde_json; clippy.toml refuses it in library code.
+
+
 
 
 

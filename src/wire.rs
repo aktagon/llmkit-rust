@@ -239,10 +239,18 @@ fn part_to_wire(field: &str, p: &Part) -> Result<Value, WireError> {
             }
             Value::Object(out)
         }
-        Part::ToolResult(tr) => json!({
-            "tool_use_id": tr.tool_use_id,
-            "content": tr.content,
-        }),
+        // is_error is written only when true, and a document without the
+        // key loads as false, so a history saved before the flag existed
+        // still loads (ADR-088 STEP-021).
+        Part::ToolResult(tr) => {
+            let mut out = Map::new();
+            out.insert("tool_use_id".into(), Value::String(tr.tool_use_id.clone()));
+            out.insert("content".into(), Value::String(tr.content.clone()));
+            if tr.is_error {
+                out.insert("is_error".into(), Value::Bool(true));
+            }
+            Value::Object(out)
+        }
     };
     let mut out = Map::new();
     out.insert(p.kind().into(), value);
@@ -363,6 +371,7 @@ fn part_from_wire(raw: &Value, raw_text: Option<&RawValue>) -> Result<Part, Wire
             Part::ToolResult(ToolResult {
                 tool_use_id: str_field(tr, "tool_use_id"),
                 content: str_field(tr, "content"),
+                is_error: tr.get("is_error").and_then(Value::as_bool).unwrap_or(false),
             })
         }
         other => return Err(WireError::Malformed(format!("unknown part key {other:?}"))),
