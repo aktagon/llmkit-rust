@@ -14,7 +14,7 @@ use crate::request::{
     encode_chat, prepare_request, request_path, send_headers, send_url, ChatRequest,
 };
 use crate::response::{accumulate_usage, decode_response_raw};
-use crate::structs::{Message, Part, ToolResult};
+use crate::structs::{Message, Part, ToolCall, ToolResult};
 use crate::{Provider, Request, Response, Tool, Usage};
 
 /// The agent's conversation. A stream shares it with the agent that started
@@ -355,56 +355,10 @@ impl Agent {
             // The tool runs only once the caller has taken this event: a
             // stop here means it never runs (BUG-127).
             emit(sink, AgentEvent::ToolCall(call.clone())).await;
-            // Fire ToolCall middleware around each tool invocation.
-            // ToolCall.input is the argument JSON text (HANDOFF-105 F6).
-            // Tool authors' run() callback takes a Map, so parse the text
-            // into one (defaulting to {} when input is absent, null or not
-            // an object).
-            let call_input_map: Map<String, Value> = call
-                .input
-                .as_deref()
-                .and_then(|text| serde_json::from_str(text).ok())
-                .unwrap_or_default();
-            let tool_event = Event {
-                op: MiddlewareOp::ToolCall,
-                provider: format!("{:?}", self.provider.name),
-                model: model.clone(),
-                tool: call.name.clone(),
-                args: call_input_map
-                    .iter()
-                    .map(|(k, v)| (k.clone(), v.clone()))
-                    .collect(),
-                ..Event::default()
-            };
-            let tool_start = crate::clock::Instant::now();
-            fire_pre(&middleware, &tool_event)?;
-
-            let mut tool_error: Option<String> = None;
-            let content = match self.find_tool(&call.name) {
-                Some(tool) => tool.run(call_input_map).unwrap_or_else(|error| {
-                    let text = format!("error: {error}");
-                    tool_error = Some(error);
-                    text
-                }),
-                None => format!("error: unknown tool {:?}", call.name),
-            };
-
-            let mut tool_post = tool_event.clone();
-            tool_post.result = content.clone();
-            // A tool's own error reaches middleware and telemetry, as in Go
-            // and TypeScript (BUG-069). It is untyped, so its kind is the
-            // catch-all "error" (ADR-071).
-            if let Some(error) = tool_error {
-                tool_post.err = Some(error);
-                tool_post.err_type = "error".to_string();
-            }
-            tool_post.duration = Some(tool_start.elapsed());
-            fire_post(&middleware, &tool_post);
-
-            let result = ToolResult {
-                tool_use_id: call.id,
-                content,
-            };
+            // One ToolResult per call: the history turn and the streamed
+            // event carry the same value, error flag included (ADR-088
+            // STEP-020).
+            let result = self.run_tool(&model, call)?;
             // One tool turn per result (ADR-100 MSG-009).
             run.turns.push(Message {
                 role: "tool".into(),
@@ -512,6 +466,67 @@ impl Agent {
                 return reader.into_response();
             }
         }
+    }
+
+    /// Runs one tool call between its tool_call middleware events and
+    /// returns its result (ADR-088 Amendment 1). It is the one place the
+    /// loop builds a ToolResult (STEP-020).
+    ///
+    /// A tool that returns `Err` and a tool nobody registered both give an
+    /// error result the model reads: the text starts with "error: " and
+    /// `is_error` is set. Both fire the pre and the post event, and the post
+    /// event carries the error (STEP-018). A panic in a tool is not caught:
+    /// it unwinds to the caller (STEP-017). Only a middleware veto is an
+    /// `Err` here.
+    fn run_tool(&self, model: &str, call: ToolCall) -> Result<ToolResult, Error> {
+        // ToolCall.input is the argument JSON text (HANDOFF-105 F6). A
+        // tool's run() callback takes a Map, so parse the text into one
+        // (defaulting to {} when input is absent, null or not an object).
+        let input: Map<String, Value> = call
+            .input
+            .as_deref()
+            .and_then(|text| serde_json::from_str(text).ok())
+            .unwrap_or_default();
+        let tool_event = Event {
+            op: MiddlewareOp::ToolCall,
+            provider: format!("{:?}", self.provider.name),
+            model: model.to_string(),
+            tool: call.name.clone(),
+            args: input.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
+            ..Event::default()
+        };
+        let tool_start = crate::clock::Instant::now();
+        fire_pre(&self.options.middleware, &tool_event)?;
+
+        let outcome = match self.find_tool(&call.name) {
+            Some(tool) => tool.run(input),
+            // The name is written as the model sent it, the same bytes in
+            // every SDK; {:?} would escape it.
+            None => Err(format!("unknown tool \"{}\"", call.name)),
+        };
+        let (content, error) = match outcome {
+            Ok(content) => (content, None),
+            Err(error) => (format!("error: {error}"), Some(error)),
+        };
+
+        let mut tool_post = tool_event;
+        tool_post.result = content.clone();
+        tool_post.duration = Some(tool_start.elapsed());
+        let is_error = error.is_some();
+        // The error reaches middleware and telemetry, as in Go and
+        // TypeScript (BUG-069). It is untyped, so its kind is the catch-all
+        // "error" (ADR-071).
+        if let Some(error) = error {
+            tool_post.err = Some(error);
+            tool_post.err_type = "error".to_string();
+        }
+        fire_post(&self.options.middleware, &tool_post);
+
+        Ok(ToolResult {
+            tool_use_id: call.id,
+            content,
+            is_error,
+        })
     }
 
     fn find_tool(&self, name: &str) -> Option<&Tool> {

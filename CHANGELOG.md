@@ -49,8 +49,49 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
       let wait = retry_after.unwrap_or(Duration::from_secs(2));
   }
   ```
+- **`ToolResult` has a new field, `is_error`.** It is true when the tool
+  failed or the model called a tool that is not registered. The agent sets
+  it. It is on the tool turn in `messages()`, on the `AgentEvent::ToolResult`
+  stream event and in a saved history. `save_history` writes `is_error` only
+  when it is true, and `load_history` reads a history without the key as
+  false, so a history saved by an earlier version still loads. A `ToolResult`
+  you build yourself is sent as you built it: the SDK adds no `error: ` prefix
+  and does not compare the flag with the text.
 
 ### Changed
+
+- **BREAKING — a `ToolResult` struct literal needs the new `is_error` field.**
+  Code that builds the struct with a literal no longer compiles.
+  - Migration: add `is_error: false` for a tool that succeeded, and
+    `is_error: true` for one that failed.
+
+  ```rust
+  ToolResult {
+      tool_use_id: "call_tides_1".into(),
+      content: "error: city not found: Atlantis".into(),
+      is_error: true,
+  }
+  ```
+- **BREAKING — a failed tool is marked as failed in the request.** When a
+  tool returns `Err`, or the model calls a tool that is not registered, the
+  next request tells the provider that the tool failed, where the provider has
+  a field for it. The result text still starts with `error: `.
+  - Anthropic: the `tool_result` block carries `"is_error": true`.
+  - Google: the function response is `{"error": <text>}`; before, it was
+    `{"result": <text>}`.
+  - Bedrock: the `toolResult` carries `"status": "error"`. AWS documents this
+    field for Amazon Nova and Anthropic Claude 3 and 4 models only.
+  - OpenAI, Grok, Deepseek and the other Chat Completions providers have no
+    such field. Their requests do not change.
+  - A request after a successful tool is the same as before.
+- **BREAKING — a tool that is not registered is reported as failed to
+  middleware.** Its `tool_call` post event now has `err` set to
+  `unknown tool "<name>"` and `err_type` set to `error`, so middleware and
+  telemetry record a failure. Before, the post event had no error. The result
+  text is `error: unknown tool "<name>"` with the name as the model wrote it;
+  before, a name with a quote or a backslash was escaped.
+  - A panic in a tool is not caught, as before, and dropping the future of
+    `prompt` or the stream still ends the run.
 
 - **BREAKING — `retryable` on `Error::Api` follows the provider's answer when
   it gives one.** Anthropic sends the header `x-should-retry` with `true` or

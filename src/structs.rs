@@ -399,6 +399,9 @@ pub struct ToolResult {
 
     /// content is the stringified tool return value. Tool authors that return non-string types must stringify before yielding; this stays string-typed to keep the wire shape uniform across providers.
     pub content: String,
+
+    /// is_error is true when the tool failed or was not registered (ADR-088 STEP-013). The agent loop sets it; the request encoder writes the provider's error field from it where the provider has one. False by default. A result a caller builds is sent as given: nothing checks that this flag and the content agree.
+    pub is_error: bool,
 }
 
 /// TranscriptSegment is one timed span of transcript (ADR-048). Slice-1 segments carry text + millisecond offsets + an optional diarized speaker label; confidence (a float) is deferred until the struct-field type table gains a float type (ADR-048 OQ-4).
