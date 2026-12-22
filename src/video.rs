@@ -816,7 +816,7 @@ pub async fn wait_video(handle: &VideoHandle, poll: VideoPoll) -> Result<VideoRe
             // VideoData.bytes (clearing url, per the source-XOR contract). Url-
             // and output-uri-delivery providers leave the url.
             if vg_cfg.output_delivery == "DeliveryDownload" {
-                final_resp = download_video_bytes(provider, cfg, final_resp).await?;
+                final_resp = download_video_bytes(provider, cfg, &poll_url, final_resp).await?;
             }
             if handle.raw {
                 final_resp.raw = serde_json::from_str(&response_body).ok();
@@ -1721,23 +1721,48 @@ fn path_escape_arn(arn: &str) -> String {
     arn.replace('/', "%2F")
 }
 
+/// Reports whether `url` is an absolute http or https URL with the same
+/// origin as `called`, the URL the SDK just requested: the same scheme, host
+/// and port. Host case and a written-out default port (`:443` on https, `:80`
+/// on http) make no difference. A URL that does not parse, is relative, or
+/// has another scheme is never the same origin.
+///
+/// A URL named in a provider's reply gets the API key and the caller's
+/// headers only when this is true (BUG-128).
+fn same_origin(url: &str, called: &str) -> bool {
+    let (Ok(url), Ok(called)) = (reqwest::Url::parse(url), reqwest::Url::parse(called)) else {
+        return false;
+    };
+    matches!(url.scheme(), "http" | "https") && url.origin() == called.origin()
+}
+
 /// Fetches the finished video for download-delivery providers
 /// (vg_cfg.output_delivery == DeliveryDownload, e.g. OpenRouter). The poll result
-/// placed the temporary fetch URI in VideoData.url; this GETs each one
-/// (with the provider's auth headers) and moves the
-/// payload into VideoData.bytes, clearing url so the source-XOR contract holds
-/// (VID-004): download delivery returns bytes, never a url.
+/// placed the temporary fetch URI in VideoData.url; this GETs each one and
+/// moves the payload into VideoData.bytes, clearing url so the source-XOR
+/// contract holds (VID-004): download delivery returns bytes, never a url.
+///
+/// The fetch URI comes from the provider's reply, so it can name any host.
+/// The provider's auth headers and the caller's headers go out only when the
+/// URI has the same origin as `poll_url`, the URL the poll request used
+/// (BUG-128). Any other URI is fetched with no headers.
 async fn download_video_bytes(
     provider: &Provider,
     cfg: &ProviderSpec,
+    poll_url: &str,
     mut resp: VideoResponse,
 ) -> Result<VideoResponse, Error> {
-    let headers = build_auth_headers(provider, cfg);
+    let auth_headers = build_auth_headers(provider, cfg);
     for video in &mut resp.videos {
         if video.url.is_empty() {
             continue;
         }
-        let (status, body) = get_bytes(&video.url, &provider.transport(), &headers).await?;
+        let headers: &[(String, String)] = if same_origin(&video.url, poll_url) {
+            &auth_headers
+        } else {
+            &[]
+        };
+        let (status, body) = get_bytes(&video.url, &provider.transport(), headers).await?;
         if !status.is_success() {
             return Err(Error::Api {
                 hint: None,
@@ -2122,6 +2147,97 @@ fn video_seed_image_url(parts: &[Part]) -> Result<Option<String>, Error> {
     let b64 = base64::engine::general_purpose::STANDARD.encode(&media.bytes);
     Ok(Some(format!("data:{mime};base64,{b64}")))
 }
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 
 

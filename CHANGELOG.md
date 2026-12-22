@@ -26,6 +26,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     saved job id uses the default client unless you set that field.
   - With your own client the SDK reads a text reply as UTF-8.
 
+### Security
+
+- **The video download no longer sends the API key to another host.** A finished OpenRouter video job names the address the SDK
+  downloads the video from. The SDK sent the API key and the headers set with
+  `.add_header` to that address without checking it. Now they go out only
+  when the address has the same scheme, host and port as the request that
+  polled the job. Any other address is fetched with no headers. No API
+  changed. A proxy set as the base URL that returns download addresses on
+  another host no longer receives the key at that host.
+
 ## [5.3.0] — 2026-12-21
 
 ### Added
