@@ -1,6 +1,6 @@
 [package]
 name = "llmkit-rust"
-version = "5.4.0"
+version = "6.0.0"
 edition = "2021"
 rust-version = "1.75"
 license = "MIT"
