@@ -34,8 +34,8 @@ use std::time::Duration;
 
 use crate::error::Error;
 use crate::http::{
-    delete_text, get_bytes, get_text, get_text_sigv4, post_empty, post_json, post_json_sigv4_text,
-    post_json_text, same_origin,
+    delete_text, get_bytes_dropping_headers_off_origin, get_text, get_text_sigv4, post_empty,
+    post_json, post_json_sigv4_text, post_json_text, same_origin,
 };
 use crate::image::{image_url_content_part, set_image_type, typed_image_parts, Part};
 use crate::json_text::write_json;
@@ -1681,7 +1681,9 @@ fn path_escape_arn(arn: &str) -> String {
 /// The fetch URI comes from the provider's reply, so it can name any host.
 /// The provider's auth headers and the caller's headers go out only when the
 /// URI has the same origin as `poll_url`, the URL the poll request used
-/// (BUG-128). Any other URI is fetched with no headers.
+/// (BUG-128). Any other URI is fetched with no headers. With the client
+/// llmkit builds, a redirect to another origin is followed with no headers
+/// (`get_bytes_dropping_headers_off_origin`).
 async fn download_video_bytes(
     provider: &Provider,
     cfg: &ProviderSpec,
@@ -1698,9 +1700,10 @@ async fn download_video_bytes(
         } else {
             &[]
         };
-        video.bytes = get_bytes(&video.url, &provider.transport(), headers)
-            .await?
-            .success(provider.name)?;
+        video.bytes =
+            get_bytes_dropping_headers_off_origin(&video.url, &provider.transport(), headers)
+                .await?
+                .success(provider.name)?;
         video.url = String::new();
     }
     Ok(resp)

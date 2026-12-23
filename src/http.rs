@@ -79,16 +79,45 @@ impl std::fmt::Debug for HttpClient {
 /// `read_timeout`, so on wasm32 [`Transport::within`] races each wait against
 /// `crate::clock::sleep` (BUG-113).
 pub(crate) fn client_for(timeout: Duration) -> Result<reqwest::Client, Error> {
-    static CLIENTS: OnceLock<Mutex<HashMap<Duration, reqwest::Client>>> = OnceLock::new();
+    client_with(timeout, Redirects::SameOrigin)
+}
+
+/// What a client llmkit builds does with a redirect. Every provider request
+/// uses `SameOrigin`. The other two serve the video download step alone
+/// ([`get_bytes_dropping_headers_off_origin`]). reqwest takes the redirect
+/// policy per client, so each value has its own client.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Redirects {
+    /// Followed on the origin of the request that was redirected, refused
+    /// with an error elsewhere ([`same_origin_redirects`]).
+    SameOrigin,
+    /// Not followed: the redirect reply is returned and llmkit sends the
+    /// next hop itself.
+    #[cfg(not(target_arch = "wasm32"))]
+    Returned,
+    /// Every redirect fails the request: the hop after the redirect limit.
+    #[cfg(not(target_arch = "wasm32"))]
+    Refused,
+}
+
+fn client_with(timeout: Duration, redirects: Redirects) -> Result<reqwest::Client, Error> {
+    static CLIENTS: OnceLock<Mutex<HashMap<(Duration, Redirects), reqwest::Client>>> =
+        OnceLock::new();
     let mut clients = CLIENTS
         .get_or_init(|| Mutex::new(HashMap::new()))
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    if let Some(client) = clients.get(&timeout) {
+    if let Some(client) = clients.get(&(timeout, redirects)) {
         return Ok(client.clone());
     }
     #[cfg(not(target_arch = "wasm32"))]
-    let builder = reqwest::Client::builder().redirect(same_origin_redirects());
+    let builder = reqwest::Client::builder().redirect(match redirects {
+        Redirects::SameOrigin => same_origin_redirects(),
+        Redirects::Returned => reqwest::redirect::Policy::none(),
+        Redirects::Refused => {
+            reqwest::redirect::Policy::custom(|attempt| attempt.error("too many redirects"))
+        }
+    });
     #[cfg(not(target_arch = "wasm32"))]
     let builder = if timeout.is_zero() {
         builder
@@ -98,7 +127,7 @@ pub(crate) fn client_for(timeout: Duration) -> Result<reqwest::Client, Error> {
     #[cfg(target_arch = "wasm32")]
     let builder = reqwest::Client::builder();
     let client = builder.build()?;
-    clients.insert(timeout, client.clone());
+    clients.insert((timeout, redirects), client.clone());
     Ok(client)
 }
 
@@ -111,7 +140,9 @@ pub(crate) fn client_for(timeout: Duration) -> Result<reqwest::Client, Error> {
 /// It is the one origin rule of the SDK, used in two places. A URL named in
 /// a provider's reply gets the API key and the caller's headers only when
 /// this is true (BUG-128). The client llmkit builds follows a redirect only
-/// when this is true ([`same_origin_redirects`]).
+/// when this is true ([`same_origin_redirects`]). The video download keeps
+/// its headers on a redirect only when this is true
+/// ([`get_bytes_dropping_headers_off_origin`]).
 pub(crate) fn same_origin(url: &str, called: &str) -> bool {
     let (Ok(url), Ok(called)) = (reqwest::Url::parse(url), reqwest::Url::parse(called)) else {
         return false;
@@ -619,6 +650,77 @@ pub async fn get_bytes(
     let client = transport.client()?;
     let request = with_headers(client.get(url), headers);
     bytes_reply(transport, request.send()).await
+}
+
+/// The GET of the video download step, and of that step only (ADR-112
+/// Amendment 1, HTTP-012). A provider may redirect a download to a storage
+/// host on purpose, so with the client llmkit builds a redirect to another
+/// origin is followed. The hop that leaves the origin ([`same_origin`]) and
+/// every later hop go out with no request header, also a hop that returns to
+/// the first origin. A redirect on the same origin keeps `headers`.
+///
+/// reqwest cannot remove a caller's header on a redirect, so the client
+/// returns each redirect reply and this function sends the next hop. After
+/// 10 redirects, reqwest's default limit, one more fails the request with
+/// `Error::Http`.
+///
+/// A client the caller supplied keeps its own redirect policy. reqwest's
+/// wasm32 client has no redirect policy: there the runtime's `fetch` follows
+/// redirects by its own rules, as for every other request.
+pub(crate) async fn get_bytes_dropping_headers_off_origin(
+    url: &str,
+    transport: &Transport,
+    headers: &[(String, String)],
+) -> Result<Reply<Vec<u8>>, Error> {
+    #[cfg(not(target_arch = "wasm32"))]
+    if transport.supplied.is_none() {
+        const MAX_REDIRECTS: usize = 10;
+        let mut current = url.to_owned();
+        let mut headers = headers;
+        let mut followed = 0;
+        loop {
+            let redirects = if followed < MAX_REDIRECTS {
+                Redirects::Returned
+            } else {
+                Redirects::Refused
+            };
+            let client = client_with(transport.timeout, redirects)?;
+            let request = with_headers(client.get(&current), headers);
+            let response = transport.within(request.send()).await?;
+            let next = match redirect_target(&response, &current) {
+                Some(next) if followed < MAX_REDIRECTS => next,
+                _ => return bytes_reply(transport, std::future::ready(Ok(response))).await,
+            };
+            if !same_origin(&next, &current) {
+                headers = &[];
+            }
+            current = next;
+            followed += 1;
+        }
+    }
+    get_bytes(url, transport, headers).await
+}
+
+/// The absolute URL a redirect reply names, or `None` when `response` is not
+/// a redirect with a `Location` that resolves against `current`. The statuses
+/// are the five reqwest follows.
+#[cfg(not(target_arch = "wasm32"))]
+fn redirect_target(response: &reqwest::Response, current: &str) -> Option<String> {
+    use reqwest::StatusCode;
+    if !matches!(
+        response.status(),
+        StatusCode::MOVED_PERMANENTLY
+            | StatusCode::FOUND
+            | StatusCode::SEE_OTHER
+            | StatusCode::TEMPORARY_REDIRECT
+            | StatusCode::PERMANENT_REDIRECT
+    ) {
+        return None;
+    }
+    let location = response.headers().get(reqwest::header::LOCATION)?;
+    let base = reqwest::Url::parse(current).ok()?;
+    let target = base.join(location.to_str().ok()?).ok()?;
+    Some(target.into())
 }
 
 pub async fn post_multipart(
