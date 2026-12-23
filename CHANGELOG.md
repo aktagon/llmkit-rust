@@ -213,7 +213,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   set the final address as the base URL. To get the old behaviour, supply
   your own client: `.http_client(HttpClient::new(reqwest::Client::new()))`. A
   client you supply keeps its own redirect policy. On `wasm32` nothing
-  changes: the runtime's `fetch` follows redirects by its own rules.
+  changes: the runtime's `fetch` follows redirects by its own rules. A video
+  download follows a redirect to another host and sends no key or custom
+  header there.
 - **`Error::Http` prints why a redirect was refused.** For a redirect error
   the text is now `http: error following redirect: <reason>`, for example
   `too many redirects`. Before, the reason was left out.
