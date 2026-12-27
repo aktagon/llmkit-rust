@@ -17,6 +17,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `step` is an `Option<CallStep>`. `CallStep` is a new enum with the variants
   `Submit`, `Upload`, `Poll`, `FileRetrieve`, `Download`, `Cancel` and
   `Delete`, and `as_str()` gives the name in snake case.
+  A failed delete does not arrive as an `Error::Api`: `wait_video` returns
+  `Error::VideoDelete`, which holds the video, and the `Error::Api` with
+  `step: Some(CallStep::Delete)` is its `source`.
 
   ```rust
   match wait_video(&handle, poll).await {
