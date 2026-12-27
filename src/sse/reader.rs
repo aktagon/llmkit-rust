@@ -71,6 +71,7 @@ pub(crate) async fn open_stream(
             status.as_u16(),
             &headers,
             &body,
+            None,
         ));
     }
 

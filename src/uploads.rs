@@ -135,7 +135,7 @@ async fn upload_file_inner(
 
     let response_body = post_multipart(&url, &provider.transport(), form, &headers)
         .await?
-        .success(provider.name)?;
+        .success_at(provider.name, crate::CallStep::Upload)?;
     let parsed: Value = serde_json::from_str(&response_body)?;
 
     let mut file = File {

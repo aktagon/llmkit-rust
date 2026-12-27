@@ -407,6 +407,49 @@ pub fn wire_shape_finish_reasons(chat_wire_shape: &str) -> &'static [FinishReaso
     }
 }
 
+/// Which request of a job or file call an API error answers (ADR-113
+/// Amendment 1). The `step` of `Error::Api` holds one. A later minor version
+/// may add values, so a match on a `CallStep` needs a wildcard arm.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[non_exhaustive]
+pub enum CallStep {
+    /// The request that asks the provider to cancel a job.
+    Cancel,
+    /// The request that deletes a job the provider stores.
+    Delete,
+    /// The request that fetches a result: a video's bytes or a batch's result lines.
+    Download,
+    /// The request that looks up the file a finished job names, before its content is fetched.
+    FileRetrieve,
+    /// The request that reads a job's status.
+    Poll,
+    /// The request that creates a job: a video job, a transcription job or a batch.
+    Submit,
+    /// The request that sends bytes to the provider: a file, a batch input file or the audio of a transcription.
+    Upload,
+}
+
+impl CallStep {
+    /// The canonical string: the value's CallStep label.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            CallStep::Cancel => "cancel",
+            CallStep::Delete => "delete",
+            CallStep::Download => "download",
+            CallStep::FileRetrieve => "file_retrieve",
+            CallStep::Poll => "poll",
+            CallStep::Submit => "submit",
+            CallStep::Upload => "upload",
+        }
+    }
+}
+
+impl std::fmt::Display for CallStep {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 /// The wire value `encode_response` writes for a canonical finish reason the
 /// shape's table has no entry for (owner decision 1, HANDOFF-105 F1), or
 /// `None` when the shape declares none for it. Decode never reads it.

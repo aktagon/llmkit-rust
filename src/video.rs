@@ -457,7 +457,7 @@ async fn dispatch_video_submit(prepared: &PreparedVideo<'_>) -> Result<String, E
     } else {
         post_json_text(&url, &provider.transport(), body, &post_headers).await?
     };
-    let response_body = reply.success(provider.name)?;
+    let response_body = reply.success_at(provider.name, crate::CallStep::Submit)?;
     let raw: Value = serde_json::from_str(&response_body)?;
     let id = lookup_handle_field(&raw, vg_cfg.submit_handle_field);
     if id.is_empty() {
@@ -762,7 +762,7 @@ pub async fn wait_video(handle: &VideoHandle, poll: VideoPoll) -> Result<VideoRe
         } else {
             get_text(&poll_url, &provider.transport(), &headers).await?
         };
-        let response_body = reply.success(provider.name)?;
+        let response_body = reply.success_at(provider.name, crate::CallStep::Poll)?;
 
         let resp = match parse_video_poll(vg_cfg, provider.name, &response_body)? {
             VideoPollState::Running => None,
@@ -826,7 +826,7 @@ async fn delete_video_job(
 ) -> Result<(), Error> {
     delete_text(url, &provider.transport(), headers)
         .await?
-        .success(provider.name)?;
+        .success_at(provider.name, crate::CallStep::Delete)?;
     Ok(())
 }
 
@@ -882,7 +882,7 @@ pub async fn cancel_video(handle: &VideoHandle) -> Result<(), Error> {
     let headers = build_auth_headers(provider, cfg);
     post_empty(&url, &provider.transport(), &headers)
         .await?
-        .success(provider.name)?;
+        .success_at(provider.name, crate::CallStep::Cancel)?;
     Ok(())
 }
 
@@ -1457,7 +1457,7 @@ async fn resolve_video_file(
     );
     let file_body = get_text(&url, &provider.transport(), headers)
         .await?
-        .success(provider.name)?;
+        .success_at(provider.name, crate::CallStep::FileRetrieve)?;
     let file_raw: Value = serde_json::from_str(&file_body)?;
     Ok(video_result_from_minimax_file(vg_cfg, &file_raw))
 }
@@ -1703,7 +1703,7 @@ async fn download_video_bytes(
         video.bytes =
             get_bytes_dropping_headers_off_origin(&video.url, &provider.transport(), headers)
                 .await?
-                .success(provider.name)?;
+                .success_at(provider.name, crate::CallStep::Download)?;
         video.url = String::new();
     }
     Ok(resp)

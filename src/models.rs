@@ -418,7 +418,7 @@ async fn fetch_catalogue_url(
     // The one function that builds an API error from a reply (ADR-113
     // ERR-005). Its Display names the provider, the provider's message and
     // the status, and leaves the raw body out.
-    let api = from_reply(provider.name, status, &reply.headers, &reply.body);
+    let api = from_reply(provider.name, status, &reply.headers, &reply.body, None);
     let message = api.to_string();
     let source = Some(Box::new(api));
     if status == 403 && scope_body_matches(&reply.body) {

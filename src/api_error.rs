@@ -28,11 +28,14 @@ use crate::providers::generated::providers::{provider_config, ProviderName};
 /// - `retryable` comes from the provider's retry header when the provider
 ///   declares one, else from the status ([`retryable`]).
 /// - `body` is the reply body as received.
+/// - `step` is the request the reply answers, for a request of a job or file
+///   call (ADR-113 Amendment 1); `None` for every other call.
 pub(crate) fn from_reply(
     provider: ProviderName,
     status_code: u16,
     headers: &HeaderMap,
     body: &str,
+    step: Option<crate::CallStep>,
 ) -> Error {
     let config = provider_config(provider);
     let parsed: Option<Value> = serde_json::from_str(body).ok();
@@ -65,6 +68,9 @@ pub(crate) fn from_reply(
     }
     if let Some(wait) = retry_after(headers, crate::clock::unix_time()) {
         err = err.retry_after(wait);
+    }
+    if let Some(step) = step {
+        err = err.step(step);
     }
     err
 }
@@ -160,6 +166,17 @@ fn http_date(text: &str) -> Option<Duration> {
 
 // Tests may write a JSON artifact with serde_json; clippy.toml refuses it in
 // library code.
+
+
+
+
+
+
+
+
+
+
+
 
 
 

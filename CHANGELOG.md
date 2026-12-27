@@ -7,6 +7,39 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **`Error::Api` has a new field, `step`, that names the request that
+  failed.** A video, transcription or batch job and a file upload can send
+  more than one kind of request. `wait_video`, for example, sends a status
+  check, then for some providers a file lookup, a download and a delete. An
+  `Error::Api` from such a call now says which request the provider rejected.
+  `step` is an `Option<CallStep>`. `CallStep` is a new enum with the variants
+  `Submit`, `Upload`, `Poll`, `FileRetrieve`, `Download`, `Cancel` and
+  `Delete`, and `as_str()` gives the name in snake case.
+
+  ```rust
+  match wait_video(&handle, poll).await {
+      Err(Error::Api { status_code: 404, step: Some(CallStep::Poll), .. }) => { /* the job is gone */ }
+      Err(Error::Api { status_code: 404, step: Some(CallStep::Download), .. }) => { /* check the status again */ }
+      Err(Error::Api { status_code: 404, .. }) => { /* a step this code does not know */ }
+      other => { /* the video, or another error */ }
+  }
+  ```
+
+  - `step` is `None` for every other call, such as a chat prompt, an image or
+    a synchronous transcription.
+  - One request of a batch submit carries no step: the request that creates
+    a prompt cache before the batch is sent.
+  - Only `Error::Api` has a step. `Error::Http` and `Error::Timeout` name
+    none.
+  - `CallStep` is `#[non_exhaustive]`: a later minor version may add variants,
+    so a `match` on it needs a wildcard arm. The steps one call can return may
+    change too: a provider can gain or lose a request.
+  - `Display` and `Debug` print what they printed before.
+  - `Error::api(..)` has a new setter, `.step(..)`:
+    `Error::api("openrouter", 404, "not found").step(CallStep::Download)`.
+
 ## [6.0.0] — 2026-12-27
 
 ### Added
