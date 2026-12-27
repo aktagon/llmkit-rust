@@ -34,7 +34,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let resp = c.text()
         .system("Be concise.")
         .temperature(0.3)
-        .prompt("Why is the sky blue?")
+        .max_tokens(50)
+        .prompt("Say hi")
         .await?;
 
     println!("{}", resp.text());
