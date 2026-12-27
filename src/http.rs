@@ -381,8 +381,26 @@ pub(crate) struct Reply<B> {
 
 impl Reply<String> {
     /// The body of a 2xx reply. Any other status is the [`Error::Api`] that
-    /// [`crate::api_error::from_reply`] builds for `provider`.
+    /// [`crate::api_error::from_reply`] builds for `provider`, with no step.
     pub(crate) fn success(self, provider: crate::ProviderName) -> Result<String, Error> {
+        self.success_or(provider, None)
+    }
+
+    /// [`Reply::success`] for a request of a job or file call: the
+    /// [`Error::Api`] names `step` (ADR-113 Amendment 1).
+    pub(crate) fn success_at(
+        self,
+        provider: crate::ProviderName,
+        step: crate::CallStep,
+    ) -> Result<String, Error> {
+        self.success_or(provider, Some(step))
+    }
+
+    fn success_or(
+        self,
+        provider: crate::ProviderName,
+        step: Option<crate::CallStep>,
+    ) -> Result<String, Error> {
         if self.status.is_success() {
             return Ok(self.body);
         }
@@ -391,14 +409,32 @@ impl Reply<String> {
             self.status.as_u16(),
             &self.headers,
             &self.body,
+            step,
         ))
     }
 }
 
 impl Reply<Vec<u8>> {
-    /// [`Reply::success`] for a reply read as bytes. The body of an error
-    /// reply is read as UTF-8 text, invalid bytes as U+FFFD.
+    /// [`Reply::success`] for a reply read as bytes, with no step. The body
+    /// of an error reply is read as UTF-8 text, invalid bytes as U+FFFD.
     pub(crate) fn success(self, provider: crate::ProviderName) -> Result<Vec<u8>, Error> {
+        self.success_or(provider, None)
+    }
+
+    /// [`Reply::success_at`] for a reply read as bytes.
+    pub(crate) fn success_at(
+        self,
+        provider: crate::ProviderName,
+        step: crate::CallStep,
+    ) -> Result<Vec<u8>, Error> {
+        self.success_or(provider, Some(step))
+    }
+
+    fn success_or(
+        self,
+        provider: crate::ProviderName,
+        step: Option<crate::CallStep>,
+    ) -> Result<Vec<u8>, Error> {
         if self.status.is_success() {
             return Ok(self.body);
         }
@@ -407,6 +443,7 @@ impl Reply<Vec<u8>> {
             self.status.as_u16(),
             &self.headers,
             &lossy_utf8(self.body),
+            step,
         ))
     }
 }

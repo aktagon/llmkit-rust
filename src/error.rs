@@ -93,10 +93,31 @@ pub enum Error {
     /// }
     /// ```
     ///
+    /// `step` names the request the error answers when the call can send
+    /// more than one kind of request: a video, transcription or batch job, or
+    /// a file upload. `wait_video`, for example, sends a status check, then
+    /// for some providers a file lookup, a download and a delete. It is `None`
+    /// for every other call, such as a chat prompt. `Display` and `Debug` do
+    /// not print it. [`CallStep`](crate::CallStep) is `#[non_exhaustive]`: a
+    /// later minor version may add values. The set of steps one call can
+    /// return is not fixed, because a provider can gain or lose a request.
+    ///
+    /// ```
+    /// # use llmkit::{CallStep, Error};
+    /// # let result: Result<(), Error> =
+    /// #     Err(Error::api("openrouter", 404, "not found").step(CallStep::Download));
+    /// match result {
+    ///     Err(Error::Api { status_code: 404, step: Some(CallStep::Poll), .. }) => { /* the job is gone */ }
+    ///     Err(Error::Api { status_code: 404, step: Some(CallStep::Download), .. }) => { /* check the status again */ }
+    ///     Err(Error::Api { status_code: 404, .. }) => { /* a step this code does not know */ }
+    ///     _ => {}
+    /// }
+    /// ```
+    ///
     /// The variant is `#[non_exhaustive]`: match it with `..`. Build it
     /// with [`Error::api`], then set the other fields with [`Error::body`],
     /// [`Error::error_type`], [`Error::reason`], [`Error::hint`],
-    /// [`Error::retryable`] and [`Error::retry_after`].
+    /// [`Error::retryable`], [`Error::retry_after`] and [`Error::step`].
     #[error("{}", api_error_text(provider, message, *status_code, hint.as_deref()))]
     #[non_exhaustive]
     Api {
@@ -109,6 +130,7 @@ pub enum Error {
         hint: Option<String>,
         retryable: bool,
         retry_after: Option<std::time::Duration>,
+        step: Option<crate::CallStep>,
     },
     #[error("middleware veto: {0}")]
     MiddlewareVeto(String),
@@ -217,7 +239,8 @@ impl Error {
 }
 
 /// Prints what `#[derive(Debug)]` prints, except that [`Error::Api`] leaves
-/// out `body` and ends with `..` in its place (ADR-113 ERR-007). The match
+/// out `body` and `step` and ends with `..` in their place (ADR-113 ERR-007,
+/// Amendment 1). The match
 /// has no catch-all arm, so a new variant does not compile until it is added
 /// here.
 impl std::fmt::Debug for Error {
@@ -242,6 +265,7 @@ impl std::fmt::Debug for Error {
                 hint,
                 retryable,
                 retry_after,
+                step: _,
             } => f
                 .debug_struct("Api")
                 .field("provider", provider)
@@ -291,7 +315,7 @@ impl std::fmt::Debug for Error {
 
 impl Error {
     /// Builds an [`Error::Api`] with an empty `body`, no `error_type`, no
-    /// `reason`, no `hint` and no `retry_after`, retryable for a 429 or 5xx
+    /// `reason`, no `hint`, no `retry_after` and no `step`, retryable for a 429 or 5xx
     /// status, for example to test how an app handles a provider error:
     ///
     /// ```
@@ -313,6 +337,7 @@ impl Error {
             hint: None,
             retryable: retryable_status(status_code),
             retry_after: None,
+            step: None,
         }
     }
 
@@ -358,6 +383,15 @@ impl Error {
     pub fn reason(mut self, r: impl Into<String>) -> Error {
         if let Error::Api { reason, .. } = &mut self {
             *reason = Some(r.into());
+        }
+        self
+    }
+
+    /// Sets the `step` of an [`Error::Api`]: the request the error answers.
+    /// On any other variant it returns the error unchanged.
+    pub fn step(mut self, s: crate::CallStep) -> Error {
+        if let Error::Api { step, .. } = &mut self {
+            *step = Some(s);
         }
         self
     }

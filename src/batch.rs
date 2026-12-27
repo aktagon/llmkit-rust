@@ -153,7 +153,7 @@ async fn submit_batch_inner(
     let url = format!("{base}{}", lifecycle.create_endpoint);
     let response_body = post_json(&url, &provider.transport(), body, &headers)
         .await?
-        .success(provider.name)?;
+        .success_at(provider.name, crate::CallStep::Submit)?;
     let parsed: Value = serde_json::from_str(&response_body)?;
     let batch_id = crate::paths::extract_string_path(&parsed, lifecycle.response_id_path);
     if batch_id.is_empty() {
@@ -204,7 +204,7 @@ impl JobAdapter for BatchAdapter {
     async fn poll(&self) -> Result<PollBody, Error> {
         let body = get_text(&self.poll_url, &self.provider.transport(), &self.headers)
             .await?
-            .success(self.provider.name)?;
+            .success_at(self.provider.name, crate::CallStep::Poll)?;
         let parsed: Value = serde_json::from_str(&body)?;
         Ok(PollBody::new(parsed))
     }
@@ -369,7 +369,7 @@ async fn upload_batch_file(
     let url = format!("{base}/v1/files");
     let response_body = post_multipart(&url, &provider.transport(), form, headers)
         .await?
-        .success(provider.name)?;
+        .success_at(provider.name, crate::CallStep::Upload)?;
     let parsed: Value = serde_json::from_str(&response_body)?;
     let file_id = crate::paths::extract_string_path(&parsed, "id");
     if file_id.is_empty() {
@@ -407,7 +407,7 @@ impl BatchAdapter {
                 let poll_url = format!("{}{}/{}", base, lifecycle.create_endpoint, handle_id);
                 let body = get_text(&poll_url, &provider.transport(), headers)
                     .await?
-                    .success(provider.name)?;
+                    .success_at(provider.name, crate::CallStep::Poll)?;
                 fetched_status = serde_json::from_str::<Value>(&body)?;
                 Some(&fetched_status)
             }
@@ -422,7 +422,7 @@ impl BatchAdapter {
             );
             let body = get_text(&url, &provider.transport(), headers)
                 .await?
-                .success(provider.name)?;
+                .success_at(provider.name, crate::CallStep::Download)?;
             sources.push(body);
         }
         for id_path in [lifecycle.result_file_id_path, lifecycle.error_file_id_path] {
@@ -441,7 +441,7 @@ impl BatchAdapter {
             );
             let body = get_text(&url, &provider.transport(), headers)
                 .await?
-                .success(provider.name)?;
+                .success_at(provider.name, crate::CallStep::Download)?;
             sources.push(body);
         }
         if sources.is_empty() {

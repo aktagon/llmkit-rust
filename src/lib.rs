@@ -111,7 +111,7 @@ pub use wire_version::WIRE_SCHEMA_VERSION;
 // unreachable.
 pub use providers::generated::provider_info::ProviderInfo;
 pub use providers::generated::providers::{ProviderName, UnknownProviderError, ALL_PROVIDER_NAMES};
-pub use providers::generated::response::FinishReason;
+pub use providers::generated::response::{CallStep, FinishReason};
 pub use response::{decode_response, encode_response};
 pub use types::{
     Tool, Usage, HARM_BLOCK_THRESHOLD_HIGH_ONLY, HARM_BLOCK_THRESHOLD_LOW_AND_ABOVE,

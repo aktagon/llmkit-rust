@@ -143,7 +143,7 @@ pub async fn submit_transcription(
                 &headers,
             )
             .await?
-            .success(provider.name)?;
+            .success_at(provider.name, crate::CallStep::Upload)?;
             let up: Value = serde_json::from_str(&body)?;
             let uploaded = lookup_handle_field(&up, "upload_url");
             if uploaded.is_empty() {
@@ -163,7 +163,7 @@ pub async fn submit_transcription(
             &headers,
         )
         .await?
-        .success(provider.name)?;
+        .success_at(provider.name, crate::CallStep::Submit)?;
         let raw: Value = serde_json::from_str(&body)?;
         let id = lookup_handle_field(&raw, tc_cfg.submit_handle_field);
         if id.is_empty() {
@@ -242,7 +242,7 @@ impl JobAdapter for TranscriptionAdapter {
     async fn poll(&self) -> Result<PollBody, Error> {
         let body = get_text(&self.poll_url, &self.transport, &self.headers)
             .await?
-            .success(self.provider)?;
+            .success_at(self.provider, crate::CallStep::Poll)?;
         let raw: Value = serde_json::from_str(&body)?;
         Ok(PollBody::new(raw))
     }
