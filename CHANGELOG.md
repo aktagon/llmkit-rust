@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [6.1.0] — 2026-12-27
+
 ### Added
 
 - **`Error::Api` has a new field, `step`, that names the request that
